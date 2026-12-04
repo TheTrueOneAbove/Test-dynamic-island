@@ -37,18 +37,25 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
         fun toastTap(pi: PendingIntent?)
         fun applyWindow(wPx: Int, hPx: Int, touchable: Boolean)
         fun openMediaApp()
+        fun configChanged() {}
     }
 
     private enum class Kind { IDLE, MEDIA_C, MEDIA_X, TOAST }
 
-    private val d = ctx.resources.displayMetrics.density
-    private fun dp(v: Float) = v * d
+    private val density = ctx.resources.displayMetrics.density
+    private var u = density * st.scale
+    private fun dp(v: Float) = v * u
+
+    /** In-app preview: no real window, draws near the top of this view. */
+    var preview = false
+    var statusBarH = 0f
 
     // Cutout geometry (px) supplied by the service.
     var cutoutW = 0f
     var cutoutH = 0f
     var cutoutCy = 0f
     var screenW = ctx.resources.displayMetrics.widthPixels.toFloat()
+    private fun scrW() = if (preview) width.toFloat() else screenW
 
     private var media: MediaInfo? = null
     private var toast: ToastInfo? = null
@@ -68,11 +75,11 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
     private var shift = 0f
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(1f) }
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val tTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = dp(15f); typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
-    private val tSub = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = dp(12.5f); typeface = Typeface.SANS_SERIF }
-    private val tSmall = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = dp(11f); typeface = Typeface.SANS_SERIF }
+    private val tTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    private val tSub = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.SANS_SERIF }
+    private val tSmall = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.SANS_SERIF }
     private val path = Path()
     private val rect = RectF()
     private val shaderMatrix = Matrix()
@@ -86,7 +93,14 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
     }
 
     // ---------- public state ----------
+    private fun applyScale() {
+        u = density * st.scale
+        tTitle.textSize = dp(15f); tSub.textSize = dp(12.5f); tSmall.textSize = dp(11f)
+        stroke.strokeWidth = dp(1f)
+    }
+
     fun applySettings() {
+        applyScale()
         theme = st.effectiveTheme()
         notch = st.notch
         retarget()
@@ -98,6 +112,18 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
         if (m == null) expanded = false
         retarget()
         invalidate()
+    }
+
+    fun setExpanded(b: Boolean) {
+        expanded = b && media != null
+        expandUntil = SystemClock.uptimeMillis() + 60_000
+        retarget(); invalidate()
+    }
+
+    fun clearToast() {
+        toast = null
+        removeCallbacks(expire)
+        retarget(); invalidate()
     }
 
     fun showToast(t: ToastInfo, ms: Long) {
@@ -131,9 +157,11 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
     private fun idleH() = if (cutoutH > 0) cutoutH + dp(if (notch) 0f else 6f) else dp(if (notch) 30f else 28f)
     private fun idleW() = if (cutoutW > 0) cutoutW + dp(if (notch) 14f else 18f) else dp(if (notch) 150f else 100f)
     private fun topY(): Float = when {
+        preview -> dp(16f)
         notch -> 0f
-        cutoutH > 0 -> maxOf(dp(3f), cutoutCy - idleH() / 2f)
-        else -> dp(8f)
+        cutoutH > 0 -> maxOf(dp(3f), cutoutCy - idleH() / 2f) + dp(st.offsetY.toFloat())
+        statusBarH > 0 -> maxOf(dp(3f), (statusBarH - idleH()) / 2f) + dp(st.offsetY.toFloat())
+        else -> dp(8f) + dp(st.offsetY.toFloat())
     }
 
     private fun kindNow(): Kind = when {
@@ -144,7 +172,7 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
     }
 
     private fun targetFor(k: Kind): FloatArray {
-        val maxW = screenW - dp(24f)
+        val maxW = scrW() - dp(24f)
         return when (k) {
             Kind.IDLE -> if (st.idleVisible) floatArrayOf(idleW(), idleH(), idleH() / 2f) else floatArrayOf(0f, 0f, 0f)
             Kind.MEDIA_C -> floatArrayOf(minOf(maxOf(idleW() + dp(110f), dp(230f)), maxW), maxOf(idleH(), dp(36f)), maxOf(idleH(), dp(36f)) / 2f)
@@ -175,6 +203,7 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
     private fun pushWindow(w: Float, h: Float, touchable: Boolean) {
         val ww = w + dp(24f)
         val hh = topY() + h + dp(2f)
+        if (preview) return
         if (Math.abs(ww - lastWin[0]) > 1f || Math.abs(hh - lastWin[1]) > 1f || touchable != lastTouch) {
             lastWin = floatArrayOf(ww, hh)
             lastTouch = touchable
@@ -341,6 +370,12 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
     private fun drawExpanded(c: Canvas, ix: Float, iy: Float, w: Float, h: Float, accent: Int, accent2: Int, txt: Int, sub: Int, a: Float) {
         val m = media ?: return
         val t = SystemClock.uptimeMillis() / 1000f
+        if (!st.oled) {
+            val gx = ix + dp(49f); val gy = iy + dp(49f)
+            p.shader = RadialGradient(gx, gy, dp(95f), withAlpha(accent, 0.30f * a), withAlpha(accent, 0f), Shader.TileMode.CLAMP)
+            c.drawCircle(gx, gy, dp(95f), p)
+            p.shader = null
+        }
         drawArt(c, m, ix + dp(14f), iy + dp(14f), dp(70f), dp(14f), accent, accent2, a)
         val tx = ix + dp(96f)
         val tw = w - dp(96f) - dp(34f)
@@ -448,6 +483,11 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
         }
         invalidate()
         return true
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration?) {
+        super.onConfigurationChanged(newConfig)
+        host.configChanged()
     }
 
     override fun onDetachedFromWindow() {

@@ -6,7 +6,7 @@ over your phone's camera cut-out.
 
 ```
 windows/   Rust app (≈0.5 MB exe, no runtime needed)
-android/   Kotlin companion app (≈40 KB release APK, zero dependencies)
+android/   Kotlin companion app (≈60 KB release APK, zero dependencies)
 ```
 
 > **Status — please read.** Both apps compile (Windows `x86_64-pc-windows-gnu` cross-build, Android
@@ -63,10 +63,12 @@ RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --target x86_64-
 
 Over the camera cut-out (or top-centre if there's none): animated pill/notch, **media & video** (YouTube, Spotify, Netflix… any media session) with controls and progress, **notifications** (tap to open; calls stay longer), charger/low-battery toasts, the same themes, **OLED** mode, album-art tint. No AI assistant on the phone (PC-only, as requested).
 
-1. Install `DynamicIslandCompanion.apk` (link above; it's debug-signed so it installs directly).
-2. Open the app → grant **Display over other apps** and **Notification access** → pick a style → *Preview*.
+**v0.2 overhaul.** The island now runs from its own foreground service, so it works with just **Display over other apps**: notification access is optional (it adds music/video/call/notification tracking). New app UI: master on/off switch, live animated preview, setup checklist with status dots, size and position sliders, theme swatches, test buttons (message / charging / music) and a copyable diagnostics panel.
 
-It hosts the overlay inside a `NotificationListenerService`, so one grant gives it notifications *and* media sessions, with no foreground-service notification. Zero third-party libraries.
+1. Install `DynamicIslandCompanion.apk` (link above; debug-signed so it installs directly).
+2. Open the app → grant **Display over other apps** → flip **Island** on. The island should appear immediately.
+3. For music/video/notifications grant **Notification access**. On Android 13+ sideloaded apps are blocked from this: App info → ⋮ → **Allow restricted settings**, then grant it again (the app shows this help).
+4. Optional: allow background running + the small status notification so battery savers don't kill it.
 
 Build: `cd android && ./gradlew assembleRelease` (needs JDK 17 + Android SDK 34).
 
