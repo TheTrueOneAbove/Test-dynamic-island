@@ -20,6 +20,7 @@ pub struct Renderer {
     mem: HDC,
     dib: HBITMAP,
     old: HGDIOBJ,
+    bits: *mut u8,
     brush: ID2D1SolidColorBrush,
     pub wpx: i32,
     pub hpx: i32,
@@ -100,7 +101,7 @@ impl Renderer {
                 f.SetTrimming(&t, Some(&sign))?;
             }
 
-            Ok(Renderer { dw, rt, d2d, mem, dib, old, brush, wpx, hpx, f_title, f_sub, f_small, f_body, f_icon, f_icon_l })
+            Ok(Renderer { dw, rt, d2d, mem, dib, old, bits: bits as *mut u8, brush, wpx, hpx, f_title, f_sub, f_small, f_body, f_icon, f_icon_l })
         }
     }
 
@@ -129,6 +130,14 @@ impl Renderer {
             let screen = GetDC(None);
             let _ = UpdateLayeredWindow(hwnd, Some(screen), Some(&pos), Some(&size), Some(self.mem), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
             ReleaseDC(None, screen);
+        }
+    }
+
+    /// The rendered frame: premultiplied BGRA, top-down, `wpx * hpx * 4` bytes.
+    pub fn pixels(&self) -> &[u8] {
+        unsafe {
+            let _ = GdiFlush();
+            std::slice::from_raw_parts(self.bits, (self.wpx * self.hpx * 4) as usize)
         }
     }
 

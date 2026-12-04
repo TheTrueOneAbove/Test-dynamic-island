@@ -152,7 +152,7 @@ impl App {
             ca: 0.0, hover: false, toast: None, cl: Cl::Off, cl_until: None, media: None,
             media_tx, voice_tx, history: Vec::new(), tts: Tts::new(), vol: None,
             prompt: HWND::default(), edit: HWND::default(),
-            animating: true, dirty: true, last: Instant::now(), t0: Instant::now(),
+            animating: true, dirty: true, last: crate::clock::now(), t0: crate::clock::now(),
             suppressed: false, ac_prev: None, low_sent: false, shift: (0.0, 0.0), slow_n: 0,
             tick_on: false, last_kind: Kind::Idle, from_voice: false, icon,
         };
@@ -236,7 +236,7 @@ impl App {
     }
 
     fn arm_expiry(&self) {
-        let now = Instant::now();
+        let now = crate::clock::now();
         let mut next: Option<Instant> = None;
         for t in [self.toast.as_ref().map(|t| t.1), self.cl_until].into_iter().flatten() {
             next = Some(next.map_or(t, |n: Instant| n.min(t)));
@@ -255,7 +255,7 @@ impl App {
     }
 
     pub fn expire(&mut self) {
-        let now = Instant::now();
+        let now = crate::clock::now();
         if self.toast.as_ref().map_or(false, |t| t.1 <= now) {
             self.toast = None;
         }
@@ -267,8 +267,17 @@ impl App {
         self.retarget();
     }
 
+    /// Drop any toast / Claude bubble immediately (used by `--capture`).
+    pub fn expire_now(&mut self) {
+        self.toast = None;
+        self.cl_until = None;
+        self.cl = Cl::Off;
+        self.arm_expiry();
+        self.retarget();
+    }
+
     pub fn show_toast(&mut self, t: Toast, secs: f32) {
-        let until = Instant::now() + Duration::from_secs_f32(secs);
+        let until = crate::clock::now() + Duration::from_secs_f32(secs);
         self.toast = Some((t, until));
         self.arm_expiry();
         self.retarget();
@@ -277,7 +286,7 @@ impl App {
 
     pub fn set_cl(&mut self, cl: Cl, secs: Option<f32>) {
         self.cl = cl;
-        self.cl_until = secs.map(|s| Instant::now() + Duration::from_secs_f32(s));
+        self.cl_until = secs.map(|s| crate::clock::now() + Duration::from_secs_f32(s));
         self.arm_expiry();
         self.retarget();
         self.dirty = true;
@@ -341,7 +350,7 @@ impl App {
                 }
             }
         }
-        self.media = Some(MediaState { title: s.title, artist: s.artist, app: s.app, playing: s.playing, pos: s.pos, dur: s.dur, at: Instant::now(), key: s.key, art_px, art, accent });
+        self.media = Some(MediaState { title: s.title, artist: s.artist, app: s.app, playing: s.playing, pos: s.pos, dur: s.dur, at: crate::clock::now(), key: s.key, art_px, art, accent });
         self.retarget();
         self.dirty = true;
     }
@@ -397,7 +406,7 @@ impl App {
 
     // ---------- frame ----------
     pub fn frame(&mut self) {
-        let now = Instant::now();
+        let now = crate::clock::now();
         let dt = now.duration_since(self.last).as_secs_f32().min(0.05);
         self.last = now;
         let (k, c) = (300.0, 26.0);
@@ -436,7 +445,7 @@ impl App {
             let ix = (WIN_W - w) / 2.0 + self.shift.0;
             let iy = self.top() + self.shift.1;
             let rad = self.rad.x.max(0.0);
-            let t = self.t0.elapsed().as_secs_f32();
+            let t = crate::clock::since(self.t0).as_secs_f32();
 
             // Accent: album-art colour (if enabled) otherwise the theme's.
             let art_accent = if self.cfg.dynamic_accent && !oled { self.media.as_ref().and_then(|m| m.accent) } else { None };
@@ -585,7 +594,7 @@ impl App {
             }
         }
         // progress
-        let pos = if m.playing { m.pos + m.at.elapsed().as_secs_f64() } else { m.pos };
+        let pos = if m.playing { m.pos + crate::clock::since(m.at).as_secs_f64() } else { m.pos };
         let pos = if m.dur > 0.0 { pos.min(m.dur) } else { pos };
         let (px0, px1) = (tx, ix + w - 16.0);
         r.fill_rrect(px0, iy + 62.0, px1 - px0, 4.0, 2.0, [1.0; 3], 0.16 * a);

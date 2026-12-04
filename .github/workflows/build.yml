@@ -40,6 +40,39 @@ jobs:
         with:
           name: DynamicIsland-windows
           path: dist/DynamicIsland.exe
+      - name: Capture animation frames (real Direct2D output)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $p = Start-Process -FilePath target/release/dynamic-island.exe -ArgumentList '--capture', '../capture' -PassThru -Wait
+          "capture exit code: $($p.ExitCode); frames: $((Get-ChildItem ../capture -Filter *.bmp).Count)"
+      - name: Live desktop screenshot
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+          $exe = (Resolve-Path target/release/dynamic-island.exe).Path
+          Start-Process -FilePath $exe
+          Start-Sleep -Seconds 4
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, 320
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.X, $b.Y, 0, 0, $bmp.Size, [System.Drawing.CopyPixelOperation]::SourceCopy -bor [System.Drawing.CopyPixelOperation]::CaptureBlt)
+            $bmp.Save("../capture/desktop_$name.png")
+          }
+          Shot "idle"
+          Start-Process -FilePath $exe -ArgumentList '--notify', 'Hello', 'Live notification test' -Wait
+          Start-Sleep -Milliseconds 900
+          Shot "notify"
+          Get-Process dynamic-island -ErrorAction SilentlyContinue | Stop-Process
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capture-frames
+          path: capture/
+          if-no-files-found: ignore
+          retention-days: 5
 
   android:
     name: Android companion (apk)
