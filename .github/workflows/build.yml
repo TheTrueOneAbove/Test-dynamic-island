@@ -70,7 +70,7 @@ jobs:
             $bmp = [Grab]::Top($b.Width, 320)
             $bmp.Save("../capture/desktop_$name.png")
           }
-          foreach ($mat in @('solid', 'glass')) {
+          foreach ($mat in @('solid', 'glass', 'liquid')) {
             $dir = Join-Path $env:APPDATA 'DynamicIsland'
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             "{ `"material`": `"$mat`" }" | Set-Content -Encoding ascii (Join-Path $dir 'config.json')

@@ -28,13 +28,16 @@ pub struct Config {
     pub model: String,
     pub api_key: String,
     pub scale: f32,
-    /// "solid" or "glass" (translucent tinted glass with sheen and rim light).
+    /// "solid", "glass" (translucent tint) or "liquid" (true liquid glass: the live background,
+    /// blurred, saturated and lensed, behind a thin tint with specular rim light).
     pub material: String,
     /// No overshoot, no blur, shorter fades.
     pub reduce_motion: bool,
     /// Frame cap for continuously animating content (equaliser etc.). 0 = display refresh rate.
     /// Shape transitions always run at the full refresh rate.
     pub live_fps: u32,
+    /// How often liquid glass re-samples the background while nothing else moves.
+    pub glass_fps: u32,
 }
 
 impl Default for Config {
@@ -56,6 +59,7 @@ impl Default for Config {
             material: "solid".into(),
             reduce_motion: false,
             live_fps: 0,
+            glass_fps: 30,
         }
     }
 }

@@ -9,6 +9,7 @@ use crate::voice::VoiceCmd;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::HiDpi::GetDpiForMonitor;
@@ -44,6 +45,9 @@ pub const ID_TEST: usize = 163;
 pub const ID_MAT_SOLID: usize = 170;
 pub const ID_MAT_GLASS: usize = 171;
 pub const ID_REDUCE: usize = 172;
+pub const ID_MAT_LIQUID: usize = 173;
+pub const ID_SIZE0: usize = 180; // + index into SIZES
+pub const SIZES: [(f32, &str); 4] = [(0.85, "Small"), (1.0, "Medium"), (1.18, "Large"), (1.36, "Extra large")];
 pub const ID_QUIT: usize = 199;
 
 pub struct MediaState {
@@ -69,6 +73,8 @@ pub enum Toast {
 pub enum Cl {
     Off,
     Listening(String),
+    /// Typing a question straight into the island.
+    Typing(String),
     Thinking,
     Reply(String, f32),
     Error(String, f32),
@@ -83,6 +89,7 @@ enum Kind {
     Bat,
     Note,
     Listen,
+    Type,
     Think,
     Reply,
 }
@@ -107,6 +114,8 @@ pub struct App {
     press: Spring,
     // content cross-fade
     cin: Spring,
+    /// 0 = idle (plain black pill), 1 = something is happening (theme colours).
+    act: Spring,
     cout: Spring,
     in_delay: f32,
     layer: usize,
@@ -181,7 +190,7 @@ impl App {
         let mut a = App {
             cfg, theme, hwnd, r, scale, mon,
             w: Spring::new(0.0), h: Spring::new(0.0), rad: Spring::new(16.0), press: Spring::with(1.0, anim::PRESS),
-            cin: Spring::with(0.0, anim::CONTENT), cout: Spring::with(0.0, anim::Preset::new(0.20, 1.0)),
+            cin: Spring::with(0.0, anim::CONTENT), act: Spring::with(0.0, anim::Preset::new(0.45, 1.0)), cout: Spring::with(0.0, anim::Preset::new(0.20, 1.0)),
             in_delay: 0.0, layer: 0, out: None, cur_tw: 0.0, cur_th: 0.0,
             hover: false, toast: None, cl: Cl::Off, cl_until: None, media: None,
             media_tx, voice_tx, history: Vec::new(), tts: Tts::new(), vol: None,
@@ -203,6 +212,10 @@ impl App {
         self.cfg.material == "glass" && !self.cfg.oled
     }
 
+    fn liquid(&self) -> bool {
+        self.cfg.material == "liquid" && !self.cfg.oled && self.r.can_glass()
+    }
+
     fn top(&self) -> f32 {
         if self.notch() { 0.0 } else { 10.0 }
     }
@@ -210,6 +223,7 @@ impl App {
     fn kind(&self) -> Kind {
         match &self.cl {
             Cl::Listening(_) => return Kind::Listen,
+            Cl::Typing(_) => return Kind::Type,
             Cl::Thinking => return Kind::Think,
             Cl::Reply(..) | Cl::Error(..) => return Kind::Reply,
             Cl::Off => {}
@@ -239,6 +253,7 @@ impl App {
             Kind::Vol | Kind::Bat => (264.0, 46.0, 23.0),
             Kind::Note => (372.0, 72.0, if notch { 26.0 } else { 32.0 }),
             Kind::Listen | Kind::Think => (244.0, 52.0, 26.0),
+            Kind::Type => (392.0, 52.0, 26.0),
             Kind::Reply => {
                 let th = match &self.cl {
                     Cl::Reply(_, h) | Cl::Error(_, h) => *h,
@@ -251,12 +266,31 @@ impl App {
 
     /// Does this state animate continuously (equaliser, listening orb, thinking dots)?
     pub fn live(&self) -> bool {
+        self.live_cap().is_some()
+    }
+
+    /// Why we need continuous frames, as a frame cap (0 = display rate), or None if not.
+    pub fn live_cap(&self) -> Option<u32> {
+        if self.suppressed {
+            return None;
+        }
+        if self.content_moving() {
+            return Some(self.cfg.live_fps);
+        }
+        // Liquid glass keeps re-sampling the background so it never looks stale.
+        if self.liquid() && self.w.x >= 1.0 && self.h.x >= 1.0 {
+            return Some(self.cfg.glass_fps.clamp(5, 240));
+        }
+        None
+    }
+
+    fn content_moving(&self) -> bool {
         let moving = match self.last_kind {
-            Kind::Listen | Kind::Think => true,
+            Kind::Listen | Kind::Think | Kind::Type => true,
             Kind::MediaC | Kind::MediaX => self.media.as_ref().map(|m| m.playing).unwrap_or(false),
             _ => false,
         };
-        moving && !self.suppressed
+        moving
     }
 
     pub fn retarget(&mut self) {
@@ -277,6 +311,7 @@ impl App {
             self.h.set_with(th, p);
             self.rad.set_with(tr, p);
         }
+        self.act.set(if k == Kind::Idle { 0.0 } else { 1.0 });
         if k != self.last_kind || (tw, th) != (self.cur_tw, self.cur_th) {
             if k != self.last_kind {
                 // Freeze what's on screen now into the outgoing layer and fade it away.
@@ -352,6 +387,13 @@ impl App {
         self.arm_expiry();
         self.retarget();
         self.dirty = true;
+    }
+
+    pub fn set_typing(&mut self, text: String) {
+        if matches!(self.cl, Cl::Typing(_)) {
+            self.cl = Cl::Typing(text);
+            self.dirty = true;
+        }
     }
 
     pub fn reply(&mut self, text: String, error: bool) {
@@ -500,7 +542,7 @@ impl App {
         } else if self.cin.target != 1.0 {
             self.cin.set(1.0);
         }
-        for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.cout] {
+        for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.cout, &mut self.act] {
             s.step(dt);
         }
         if self.out.is_some() && self.cout.x <= 0.01 && self.cout.v.abs() < 0.05 {
@@ -515,11 +557,12 @@ impl App {
             && self.rad.settled_eps(0.2)
             && self.press.settled_eps(0.002)
             && self.cin.settled_eps(0.003)
+            && self.act.settled_eps(0.003)
             && self.cin.target == 1.0
             && self.in_delay <= 0.0
             && self.out.is_none();
         if done {
-            for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin] {
+            for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.act] {
                 s.finish();
             }
             if !self.live() {
@@ -542,6 +585,7 @@ impl App {
         let notch = self.notch();
         let oled = self.cfg.oled;
         let glass = self.glass();
+        let liquid = self.liquid();
         let sc = self.scale;
         let p = self.press.x;
         let (w, h) = (self.w.x.max(0.0) * p, self.h.x.max(0.0) * (1.0 - (1.0 - p) * 0.6));
@@ -582,26 +626,43 @@ impl App {
             self.r.end_layer(self.layer);
         }
 
+        // Liquid glass: sample what's behind the island (the synthetic backdrop in --capture).
+        if liquid && visible && !crate::clock::is_virtual() {
+            let sx = self.mon.left + (self.mon.right - self.mon.left - self.r.wpx) / 2;
+            self.r.grab_backdrop(sx, self.mon.top, RECT { left: cur_box.left, top: cur_box.top, right: cur_box.right, bottom: cur_box.bottom });
+        }
+        // Idle is a plain black pill; theme colours bloom in when something happens.
+        let act = self.act.x.clamp(0.0, 1.0);
+        let (bg_top, bg_bot) = (lerp([0.0; 3], th.bg_top, act), lerp([0.0; 3], th.bg_bot, act));
+
         // 2) Compose the frame.
         let r = &self.r;
         r.begin(dirty);
         if visible {
             if let Ok(g) = r.shape(ix, iy, w, h, rad, if notch { 12.0 } else { 0.0 }) {
-                if !notch && !oled && !glass {
+                if !notch && !oled && !glass && !liquid {
                     r.soft_shadow(ix, iy, w, h, rad, 1.0);
                 }
                 if oled {
                     r.fill_shape(&g, [0.0; 3], [0.0; 3], iy, iy + h, 1.0);
+                } else if liquid {
+                    // True liquid glass: the live background, blurred + saturated and magnified
+                    // a little (lensing), then a thin tint, a sheen, and a specular rim.
+                    let bb = D2D_RECT_F { left: ix, top: iy, right: ix + w, bottom: iy + h };
+                    r.fill_backdrop(&g, ix + w / 2.0, iy + h / 2.0, 1.07, 9.0, bb);
+                    r.fill_shape_grad(&g, &[(0.0, bg_top, 0.22 + 0.10 * act), (1.0, bg_bot, 0.34 + 0.12 * act)], iy, iy + h);
+                    r.fill_shape_grad(&g, &[(0.0, [1.0; 3], 0.20), (0.30, [1.0; 3], 0.05), (0.55, [1.0; 3], 0.0)], iy, iy + h);
+                    r.stroke_shape_grad(&g, &[(0.0, [1.0; 3], 0.75), (0.35, [1.0; 3], 0.12), (0.8, [1.0; 3], 0.10), (1.0, [1.0; 3], 0.45)], iy, iy + h, 1.3);
                 } else if glass {
                     // Glass: a translucent tinted body (the desktop shows through), a soft sheen
                     // across the top third, and a bright rim light that fades downwards.
-                    r.fill_shape_grad(&g, &[(0.0, th.bg_top, 0.58), (1.0, th.bg_bot, 0.74)], iy, iy + h);
+                    r.fill_shape_grad(&g, &[(0.0, bg_top, 0.58), (1.0, bg_bot, 0.74)], iy, iy + h);
                     r.fill_shape_grad(&g, &[(0.0, [1.0; 3], 0.16), (0.38, [1.0; 3], 0.04), (0.6, [1.0; 3], 0.0)], iy, iy + h);
                     r.stroke_shape_grad(&g, &[(0.0, [1.0; 3], 0.55), (0.5, [1.0; 3], 0.14), (1.0, [1.0; 3], 0.28)], iy, iy + h, 1.2);
                 } else {
-                    r.fill_shape(&g, th.bg_top, th.bg_bot, iy, iy + h, 1.0);
+                    r.fill_shape(&g, bg_top, bg_bot, iy, iy + h, 1.0);
                     if !notch {
-                        r.stroke_shape_grad(&g, &[(0.0, [1.0; 3], 0.13), (1.0, accent, 0.10)], iy, iy + h, 1.0);
+                        r.stroke_shape_grad(&g, &[(0.0, [1.0; 3], 0.13 * act), (1.0, accent, 0.10 * act)], iy, iy + h, 1.0);
                     }
                 }
                 // Content: centred horizontally, vertically centred in the live shape. Scale and
@@ -630,18 +691,9 @@ impl App {
     /// clipping are applied when the layer is composited.
     fn draw_content(&self, kind: Kind, w: f32, h: f32, accent: Rgb, accent2: Rgb, txt: Rgb, sub: Rgb, t: f32) {
         let r = &self.r;
-        let oled = self.cfg.oled;
-        let notch = self.notch();
         let cy = h / 2.0;
         match kind {
-            Kind::Idle => {
-                if !oled && !notch {
-                    // A tiny "camera" lens + status dot, like the real thing.
-                    r.fill_ellipse(w - 18.0, cy, 5.0, [0.10, 0.10, 0.16], 1.0);
-                    r.fill_ellipse(w - 18.0, cy, 2.4, [0.16, 0.18, 0.32], 1.0);
-                    r.fill_ellipse(w - 19.0, cy - 1.2, 0.9, [0.55, 0.6, 0.9], 0.8);
-                }
-            }
+            Kind::Idle => {} // plain pill
             Kind::MediaC => self.draw_media_compact(w, h, accent, accent2, txt, t),
             Kind::MediaX => self.draw_media_expanded(w, h, accent, accent2, txt, sub, t),
             Kind::Vol => {
@@ -722,6 +774,29 @@ impl App {
                         let ph = (t * 3.6 - i as f32 * 0.55).sin() * 0.5 + 0.5;
                         r.fill_ellipse(w - 46.0 + i as f32 * 11.0, cy - ph * 3.5 + 1.5, 2.9, accent, 0.35 + 0.65 * ph);
                     }
+                }
+            }
+            Kind::Type => {
+                let s = match &self.cl {
+                    Cl::Typing(s) => s.clone(),
+                    _ => String::new(),
+                };
+                r.fill_ellipse(28.0, cy, 9.0, accent2, 0.35);
+                r.fill_ellipse(28.0, cy, 6.0, accent, 1.0);
+                let (x0, x1) = (48.0, w - 22.0);
+                let avail = x1 - x0;
+                let caret_a = 0.5 + 0.5 * (t * std::f32::consts::TAU * 0.9).cos();
+                if s.is_empty() {
+                    r.text("Ask Claude the Second…", &r.f_title, x0, cy - 10.5, avail, 21.0, sub, 1.0);
+                    r.fill_rrect(x0 - 1.0, cy - 9.0, 2.0, 18.0, 1.0, accent, caret_a);
+                } else {
+                    let tw = r.text_width(&s, &r.f_title);
+                    let off = (tw - avail + 4.0).max(0.0);
+                    r.clip(x0, 0.0, avail, h);
+                    r.text(&s, &r.f_title, x0 - off, cy - 10.5, tw + 8.0, 21.0, txt, 1.0);
+                    r.unclip();
+                    let cx = (x0 + tw - off).min(x1);
+                    r.fill_rrect(cx + 1.0, cy - 9.0, 2.0, 18.0, 1.0, accent, caret_a);
                 }
             }
             Kind::Reply => {

@@ -31,3 +31,7 @@ pub fn set_virtual() {
 pub fn advance(d: Duration) {
     OFFSET_NS.fetch_add(d.as_nanos() as u64, Ordering::Relaxed);
 }
+
+pub fn is_virtual() -> bool {
+    VIRTUAL.load(Ordering::Relaxed)
+}

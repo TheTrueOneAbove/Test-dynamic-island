@@ -133,9 +133,9 @@ fn main() {
                 if a.animating && DwmFlush().is_err() {
                     std::thread::sleep(std::time::Duration::from_millis(4));
                 }
-            } else if a.live() {
-                // Continuous content only (equaliser, orb): vsync-paced, optionally capped.
-                let cap = a.cfg.live_fps;
+            } else if let Some(cap) = a.live_cap() {
+                // Continuous content (equaliser, orb, caret, liquid-glass refresh): vsync-paced,
+                // optionally capped.
                 if cap > 0 {
                     let min = std::time::Duration::from_secs_f32(1.0 / cap as f32 * 0.92);
                     let since = crate::clock::since(a.last_frame);
@@ -189,15 +189,14 @@ pub fn open_prompt() {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let s = a.scale;
         let (pw, ph) = ((460.0 * s) as i32, (46.0 * s) as i32);
-        let x = a.mon.left + (a.mon.right - a.mon.left - pw) / 2;
-        let y = a.mon.top + (96.0 * s) as i32;
+        // The real edit box lives off-screen; the island draws what you type, so the
+        // prompt gets the same material (solid / glass / liquid glass) as everything else.
+        let (x, y) = (-32000, -32000);
         if a.prompt.is_invalid() {
             let Ok(p) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("DynamicIslandPrompt"), w!("Ask Claude"), WS_POPUP, x, y, pw, ph, None, None, Some(hinst.into()), None) else { return };
             let e = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), PCWSTR::null(), WS_CHILD | WS_VISIBLE | WINDOW_STYLE(ES_AUTOHSCROLL as u32), (18.0 * s) as i32, (12.0 * s) as i32, pw - (36.0 * s) as i32, (24.0 * s) as i32, Some(p), None, Some(hinst.into()), None).unwrap_or_default();
             let font = CreateFontW(-((17.0 * s) as i32), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
             SendMessageW(e, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
-            let rgn = CreateRoundRectRgn(0, 0, pw + 1, ph + 1, ph, ph);
-            SetWindowRgn(p, Some(rgn), true);
             a.prompt = p;
             a.edit = e;
         }
@@ -205,7 +204,7 @@ pub fn open_prompt() {
         let _ = SetWindowTextW(a.edit, w!(""));
         let _ = SetForegroundWindow(a.prompt);
         let _ = SetFocus(Some(a.edit));
-        a.set_cl(Cl::Listening("Ask Claude…".into()), None);
+        a.set_cl(Cl::Typing(String::new()), None);
     }
 }
 
@@ -215,7 +214,7 @@ fn close_prompt() {
         if !a.prompt.is_invalid() {
             let _ = ShowWindow(a.prompt, SW_HIDE);
         }
-        if matches!(a.cl, Cl::Listening(_)) {
+        if matches!(a.cl, Cl::Listening(_) | Cl::Typing(_)) {
             a.set_cl(Cl::Off, None);
         }
     }
@@ -223,6 +222,14 @@ fn close_prompt() {
 
 unsafe extern "system" fn prompt_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_COMMAND if ((wp.0 >> 16) & 0xFFFF) == 0x0300 /* EN_CHANGE */ => {
+            if let Some(a) = app() {
+                let mut buf = [0u16; 2048];
+                let n = GetWindowTextW(a.edit, &mut buf);
+                a.set_typing(String::from_utf16_lossy(&buf[..n.max(0) as usize]));
+            }
+            LRESULT(0)
+        }
         WM_CTLCOLOREDIT => {
             let hdc = HDC(wp.0 as *mut c_void);
             SetTextColor(hdc, COLORREF(0x00F2F2F2));
@@ -349,14 +356,21 @@ unsafe fn show_menu(a: &mut App) {
     let ap = wide("Color theme");
     let _ = AppendMenuW(menu, MF_POPUP, theme.0 as usize, PCWSTR(ap.as_ptr()));
     let mat = CreatePopupMenu().unwrap_or_default();
-    add(mat, ID_MAT_SOLID, "Solid", a.cfg.material != "glass");
-    add(mat, ID_MAT_GLASS, "Glass (translucent)", a.cfg.material == "glass");
+    add(mat, ID_MAT_SOLID, "Solid", a.cfg.material != "glass" && a.cfg.material != "liquid");
+    add(mat, ID_MAT_GLASS, "Glass (translucent tint)", a.cfg.material == "glass");
+    add(mat, ID_MAT_LIQUID, "Liquid glass (live blurred background)", a.cfg.material == "liquid");
+    let size = CreatePopupMenu().unwrap_or_default();
+    for (i, (s, n)) in SIZES.iter().enumerate() {
+        add(size, ID_SIZE0 + i, n, (a.cfg.scale - s).abs() < 0.01);
+    }
     let ap = wide("Material");
     let _ = AppendMenuW(menu, MF_POPUP, mat.0 as usize, PCWSTR(ap.as_ptr()));
+    let ap = wide("Size");
+    let _ = AppendMenuW(menu, MF_POPUP, size.0 as usize, PCWSTR(ap.as_ptr()));
     add(menu, ID_OLED, "OLED mode (true black, burn-in shift)", a.cfg.oled);
     add(menu, ID_REDUCE, "Reduce motion", a.cfg.reduce_motion);
     add(menu, ID_DYNACCENT, "Tint with album art / video thumbnail", a.cfg.dynamic_accent);
-    add(menu, ID_IDLE, "Show idle island", a.cfg.idle_visible);
+    add(menu, ID_IDLE, "Hide until something plays or happens", !a.cfg.idle_visible);
     add(menu, ID_GAMES, "Hide in fullscreen games", a.cfg.hide_in_games);
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     add(menu, ID_ASK, "Ask Claude the Second…   (Ctrl+Alt+Space)", false);
@@ -387,6 +401,12 @@ fn command(a: &mut App, id: usize) {
         ID_OLED => a.cfg.oled = !a.cfg.oled,
         ID_MAT_SOLID => a.cfg.material = "solid".into(),
         ID_MAT_GLASS => a.cfg.material = "glass".into(),
+        ID_MAT_LIQUID => a.cfg.material = "liquid".into(),
+        i if (ID_SIZE0..ID_SIZE0 + SIZES.len()).contains(&i) => {
+            a.cfg.scale = SIZES[i - ID_SIZE0].0;
+            a.cfg.save();
+            a.rebuild_display();
+        }
         ID_REDUCE => a.cfg.reduce_motion = !a.cfg.reduce_motion,
         ID_DYNACCENT => a.cfg.dynamic_accent = !a.cfg.dynamic_accent,
         ID_IDLE => a.cfg.idle_visible = !a.cfg.idle_visible,
