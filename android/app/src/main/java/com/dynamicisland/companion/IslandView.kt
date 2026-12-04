@@ -109,7 +109,16 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
         invalidate()
     }
 
-    fun currentMedia() = media
+    /** Re-derive sizes after the cut-out is known, and force the host to receive them. */
+    fun refreshGeometry() {
+        lastWin = floatArrayOf(-1f, -1f)
+        retarget()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        refreshGeometry()
+    }
 
     private fun tick() {
         val now = SystemClock.uptimeMillis()
@@ -164,8 +173,8 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
     private var lastWin = floatArrayOf(-1f, -1f)
     private var lastTouch = false
     private fun pushWindow(w: Float, h: Float, touchable: Boolean) {
-        val ww = w + dp(28f)
-        val hh = topY() + h + dp(12f)
+        val ww = w + dp(24f)
+        val hh = topY() + h + dp(2f)
         if (Math.abs(ww - lastWin[0]) > 1f || Math.abs(hh - lastWin[1]) > 1f || touchable != lastTouch) {
             lastWin = floatArrayOf(ww, hh)
             lastTouch = touchable
@@ -429,8 +438,8 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
                     host.mediaCmd(hit)
                     expandUntil = SystemClock.uptimeMillis() + 6000
                     removeCallbacks(expire); postDelayed(expire, 6000)
-                } else if (e.y < iy + dp(56f) && e.x > ix + dp(96f)) {
-                    host.openMediaApp()
+                } else if (e.x < ix + dp(90f) && e.y < iy + dp(90f)) {
+                    host.openMediaApp() // tap the artwork
                 } else {
                     expanded = false; retarget()
                 }

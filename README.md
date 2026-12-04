@@ -71,7 +71,7 @@ Build: `cd android && ./gradlew assembleRelease` (needs JDK 17 + Android SDK 34)
 * **Windows can't mirror other apps' toast notifications** — that API requires a packaged (MSIX) app with a special grant. Media, volume, battery and `--notify` are supported instead.
 * Volume OSD follows the default output device at launch (restart after switching devices).
 * The island is shown on the primary monitor. Exclusive-fullscreen games hide it (configurable); borderless/windowed video keeps it visible.
-* Android: OEM battery savers can kill listener services — exempt the app. Overlays aren't drawn over the lock screen.
+* Android: the overlay sits *below* the status bar layer, so status icons draw over the top of an expanded card, and Android 12+ blocks taps that pass through a near-opaque overlay (only the island's own small area is affected). OEM battery savers can kill listener services — exempt the app. Overlays aren't drawn over the lock screen.
 
 ## Not affiliated
 This is an independent project. It is not affiliated with or endorsed by Apple, Microsoft or Google; "Dynamic Island" is used descriptively for the interaction style.

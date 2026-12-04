@@ -48,7 +48,7 @@ fn call(key: &str, model: &str, history: &[Turn]) -> Result<String, String> {
         .collect();
     let mut body = json!({
         "model": model,
-        "max_tokens": 500,
+        "max_tokens": 4096, // thinking counts against this on Opus; replies stay short via the system prompt
         "system": system_prompt(),
         "output_config": {"effort": "low"},
         "messages": messages,
@@ -78,7 +78,7 @@ fn call(key: &str, model: &str, history: &[Turn]) -> Result<String, String> {
         .unwrap_or_default();
     let text = text.trim().to_string();
     if text.is_empty() {
-        Err("(no reply)".into())
+        Err(if v["stop_reason"] == "max_tokens" { "I ran out of room while thinking — try again or ask more simply.".into() } else { "(no reply)".into() })
     } else {
         Ok(text)
     }

@@ -122,6 +122,11 @@ class IslandService : NotificationListenerService(), IslandView.Host {
         if (Build.VERSION.SDK_INT >= 30) p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         else if (Build.VERSION.SDK_INT >= 28) p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         readCutout(v, p)
+        v.refreshGeometry() // cut-out known now: recompute the exact window size
+        if (pendW > 0) {
+            p.width = pendW; p.height = pendH
+            if (pendTouch) p.flags = p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
         view = v; lp = p
         wm.addView(v, p)
         updateVisibility()
@@ -141,9 +146,15 @@ class IslandService : NotificationListenerService(), IslandView.Host {
         }
     }
 
+    // The view computes its size during construction, before the LayoutParams exist; keep it.
+    private var pendW = 0
+    private var pendH = 0
+    private var pendTouch = false
+
     override fun applyWindow(wPx: Int, hPx: Int, touchable: Boolean) {
-        val p = lp ?: return
-        val v = view ?: return
+        val p = lp
+        val v = view
+        if (p == null || v == null) { pendW = wPx; pendH = hPx; pendTouch = touchable; return }
         p.width = wPx; p.height = hPx
         p.flags = if (touchable) p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv() else p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         runCatching { wm.updateViewLayout(v, p) }
@@ -168,6 +179,7 @@ class IslandService : NotificationListenerService(), IslandView.Host {
         refreshMedia()
     }
 
+    private val lastPosted = HashMap<String, Long>()
     private var lastArtKey: String? = null
     private var lastArt: Bitmap? = null
     private var lastAccent: Int? = null
@@ -240,7 +252,14 @@ class IslandService : NotificationListenerService(), IslandView.Host {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val n = sbn.notification ?: return
         if (sbn.packageName == packageName) return
-        if (n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_FOREGROUND_SERVICE) != 0) return
+        // Calls are ongoing/foreground notifications, so test for them before the noise filter.
+        val call = n.category == Notification.CATEGORY_CALL
+        if (!call && n.flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_FOREGROUND_SERVICE) != 0) return
+        // Chat apps re-post the same notification as they update it; don't toast it repeatedly.
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (nowMs - (lastPosted[sbn.key] ?: -10_000L) < 3000L && !call) return
+        lastPosted[sbn.key] = nowMs
+        if (lastPosted.size > 64) lastPosted.entries.removeAll { nowMs - it.value > 60_000L }
         if (n.category == Notification.CATEGORY_TRANSPORT || n.category == Notification.CATEGORY_PROGRESS || n.category == Notification.CATEGORY_SERVICE || n.category == Notification.CATEGORY_STATUS) return
         val extras = n.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return
@@ -251,7 +270,6 @@ class IslandService : NotificationListenerService(), IslandView.Host {
             val b = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
             val cv = Canvas(b); dr.setBounds(0, 0, 96, 96); dr.draw(cv); b
         }.getOrNull()
-        val call = n.category == Notification.CATEGORY_CALL
         main.post {
             view?.showToast(ToastInfo(title.ifEmpty { label }, body.ifEmpty { label }, icon, n.contentIntent), if (call) 8000 else 4500)
         }
