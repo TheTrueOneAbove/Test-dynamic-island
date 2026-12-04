@@ -23,6 +23,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, QS_ALLINPUT};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -127,9 +128,24 @@ fn main() {
             }
             let Some(a) = app() else { return };
             if a.animating || a.dirty {
-                let anim = a.animating;
+                // Shape / content transitions: every vsync, at the display's native rate.
                 a.frame();
-                if anim && DwmFlush().is_err() {
+                if a.animating && DwmFlush().is_err() {
+                    std::thread::sleep(std::time::Duration::from_millis(4));
+                }
+            } else if a.live() {
+                // Continuous content only (equaliser, orb): vsync-paced, optionally capped.
+                let cap = a.cfg.live_fps;
+                if cap > 0 {
+                    let min = std::time::Duration::from_secs_f32(1.0 / cap as f32 * 0.92);
+                    let since = crate::clock::since(a.last_frame);
+                    if since < min {
+                        let _ = MsgWaitForMultipleObjects(None, false, (min - since).as_millis() as u32, QS_ALLINPUT);
+                        continue;
+                    }
+                }
+                a.frame();
+                if DwmFlush().is_err() {
                     std::thread::sleep(std::time::Duration::from_millis(8));
                 }
             } else {
@@ -332,7 +348,13 @@ unsafe fn show_menu(a: &mut App) {
     let _ = AppendMenuW(menu, MF_POPUP, shape.0 as usize, PCWSTR(ap.as_ptr()));
     let ap = wide("Color theme");
     let _ = AppendMenuW(menu, MF_POPUP, theme.0 as usize, PCWSTR(ap.as_ptr()));
+    let mat = CreatePopupMenu().unwrap_or_default();
+    add(mat, ID_MAT_SOLID, "Solid", a.cfg.material != "glass");
+    add(mat, ID_MAT_GLASS, "Glass (frosted, blurred backdrop)", a.cfg.material == "glass");
+    let ap = wide("Material");
+    let _ = AppendMenuW(menu, MF_POPUP, mat.0 as usize, PCWSTR(ap.as_ptr()));
     add(menu, ID_OLED, "OLED mode (true black, burn-in shift)", a.cfg.oled);
+    add(menu, ID_REDUCE, "Reduce motion", a.cfg.reduce_motion);
     add(menu, ID_DYNACCENT, "Tint with album art / video thumbnail", a.cfg.dynamic_accent);
     add(menu, ID_IDLE, "Show idle island", a.cfg.idle_visible);
     add(menu, ID_GAMES, "Hide in fullscreen games", a.cfg.hide_in_games);
@@ -363,6 +385,9 @@ fn command(a: &mut App, id: usize) {
         ID_SHAPE_PILL => a.cfg.shape = Shape::Pill,
         ID_SHAPE_NOTCH => a.cfg.shape = Shape::Notch,
         ID_OLED => a.cfg.oled = !a.cfg.oled,
+        ID_MAT_SOLID => a.cfg.material = "solid".into(),
+        ID_MAT_GLASS => a.cfg.material = "glass".into(),
+        ID_REDUCE => a.cfg.reduce_motion = !a.cfg.reduce_motion,
         ID_DYNACCENT => a.cfg.dynamic_accent = !a.cfg.dynamic_accent,
         ID_IDLE => a.cfg.idle_visible = !a.cfg.idle_visible,
         ID_GAMES => a.cfg.hide_in_games = !a.cfg.hide_in_games,
@@ -407,7 +432,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         0x02A3 /* WM_MOUSELEAVE */ => {
             SetTimer(Some(hwnd), T_HOVER, 350, None);
         }
+        WM_LBUTTONDOWN => {
+            let _ = SetCapture(hwnd);
+            a.press(true);
+        }
         WM_LBUTTONUP => {
+            let _ = ReleaseCapture();
+            a.press(false);
             let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
             a.click(x, y);
         }

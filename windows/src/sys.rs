@@ -217,3 +217,33 @@ pub fn tray(hwnd: HWND, msg: u32, icon: HICON, tip: &str, add: bool) {
         let _ = Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &nid);
     }
 }
+
+/// Ask DWM to blur whatever is behind the window (used by the "glass" material). Uses the
+/// long-standing but undocumented `SetWindowCompositionAttribute(WCA_ACCENT_POLICY)`, loaded
+/// dynamically; if it is missing or refused, the island just renders as tinted glass.
+pub fn set_backdrop_blur(hwnd: HWND, on: bool) {
+    #[repr(C)]
+    struct AccentPolicy {
+        state: u32,
+        flags: u32,
+        gradient: u32,
+        anim: u32,
+    }
+    #[repr(C)]
+    struct WinCompAttrData {
+        attrib: u32,
+        data: *mut core::ffi::c_void,
+        size: usize,
+    }
+    type SetWca = unsafe extern "system" fn(HWND, *mut WinCompAttrData) -> i32;
+    unsafe {
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        let Ok(user32) = LoadLibraryW(windows::core::w!("user32.dll")) else { return };
+        let Some(f) = GetProcAddress(user32, windows::core::s!("SetWindowCompositionAttribute")) else { return };
+        let f: SetWca = std::mem::transmute(f);
+        // 3 = ACCENT_ENABLE_BLURBEHIND, 0 = ACCENT_DISABLED
+        let mut p = AccentPolicy { state: if on { 3 } else { 0 }, flags: 0, gradient: 0, anim: 0 };
+        let mut d = WinCompAttrData { attrib: 19 /* WCA_ACCENT_POLICY */, data: &mut p as *mut _ as *mut _, size: std::mem::size_of::<AccentPolicy>() };
+        f(hwnd, &mut d);
+    }
+}

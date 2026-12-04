@@ -102,4 +102,22 @@ pub fn run(a: &mut App, dir: &str) {
     a.media = None;
     a.retarget();
     shoot(a, "end", 45);
+    // Same media expand in the glass material and in notch + OLED.
+    a.cfg.material = "glass".into();
+    a.restyle();
+    a.media = Some(MediaState {
+        title: "Midnight City".into(), artist: "M83".into(), app: "Spotify.exe".into(),
+        playing: true, pos: 61.0, dur: 243.0, at: crate::clock::now(), key: "k2".into(),
+        art_px: fake_art(), art: None, accent: Some([0.45, 0.55, 1.0]),
+    });
+    a.retarget();
+    shoot(a, "glass", 30);
+    a.set_hover(true);
+    shoot(a, "glassx", 40);
+    a.cfg.material = "solid".into();
+    a.cfg.shape = crate::config::Shape::Notch;
+    a.cfg.oled = true;
+    a.set_hover(false);
+    a.restyle();
+    shoot(a, "notch", 40);
 }
