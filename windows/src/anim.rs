@@ -32,7 +32,7 @@ pub const COLLAPSE: Preset = Preset::new(0.38, 0.94);
 /// Same-size content swaps (e.g. toast → toast).
 pub const SWAP: Preset = Preset::new(0.34, 0.86);
 /// Content opacity / scale / blur.
-pub const CONTENT: Preset = Preset::new(0.30, 1.0);
+pub const CONTENT: Preset = Preset::new(0.26, 1.0);
 /// Press feedback ("squish" while the mouse button is held).
 pub const PRESS: Preset = Preset::new(0.22, 0.62);
 /// Reduced-motion: no overshoot anywhere.

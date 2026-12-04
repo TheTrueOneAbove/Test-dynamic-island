@@ -290,7 +290,7 @@ impl App {
                 }
                 self.cin.snap(0.0);
                 // New content waits a beat so the shape leads, like iOS.
-                self.in_delay = if self.cfg.reduce_motion { 0.0 } else if p.response == anim::EXPAND.response { 0.075 } else { 0.035 };
+                self.in_delay = if self.cfg.reduce_motion { 0.0 } else if p.response == anim::EXPAND.response { 0.045 } else { 0.02 };
                 self.last_kind = k;
             }
             self.cur_tw = tw;
@@ -641,7 +641,7 @@ impl App {
                 } else if glass {
                     // Tinted glass over DWM's blurred backdrop: a translucent body, a soft sheen
                     // across the top third, and a bright rim light that fades downwards.
-                    r.fill_shape_grad(&g, &[(0.0, th.bg_top, 0.38), (1.0, th.bg_bot, 0.58)], iy, iy + h);
+                    r.fill_shape_grad(&g, &[(0.0, th.bg_top, 0.50), (1.0, th.bg_bot, 0.68)], iy, iy + h);
                     r.fill_shape_grad(&g, &[(0.0, [1.0; 3], 0.16), (0.38, [1.0; 3], 0.04), (0.6, [1.0; 3], 0.0)], iy, iy + h);
                     r.stroke_shape_grad(&g, &[(0.0, [1.0; 3], 0.55), (0.5, [1.0; 3], 0.14), (1.0, [1.0; 3], 0.28)], iy, iy + h, 1.2);
                 } else {
@@ -854,13 +854,28 @@ impl App {
             r.text(&format!("-{}", fmt_time(m.dur - pos)), &r.f_small, px1 - 40.0, py + 8.0, 60.0, 14.0, sub, 1.0);
         }
         let rc = Self::ctrl_rects(w, h);
-        let glyphs = ['\u{E892}', if m.playing { '\u{E769}' } else { '\u{E768}' }, '\u{E893}'];
         for (i, (x, y, ww, hh)) in rc.iter().enumerate() {
-            if i == 1 {
-                r.fill_ellipse(x + ww / 2.0, y + hh / 2.0, 18.0, [1.0; 3], 0.95);
-                r.glyph(glyphs[i], *x, *y, *ww, *hh, 16.0, [0.04; 3], 1.0);
-            } else {
-                r.glyph(glyphs[i], *x, *y, *ww, *hh, 17.0, txt, 0.95);
+            let (cx, cy) = (x + ww / 2.0, y + hh / 2.0);
+            match i {
+                1 => {
+                    r.fill_ellipse(cx, cy, 18.0, [1.0; 3], 0.96);
+                    let ink: Rgb = [0.04; 3];
+                    if m.playing {
+                        r.fill_rrect(cx - 5.5, cy - 6.5, 4.0, 13.0, 1.4, ink, 1.0);
+                        r.fill_rrect(cx + 1.5, cy - 6.5, 4.0, 13.0, 1.4, ink, 1.0);
+                    } else {
+                        r.fill_poly(&[(cx - 3.5, cy - 7.0), (cx + 7.0, cy), (cx - 3.5, cy + 7.0)], ink, 1.0);
+                    }
+                }
+                _ => {
+                    // Skip back / forward: two triangles + bar, mirrored.
+                    let d = if i == 0 { -1.0 } else { 1.0 };
+                    let tri = |ox: f32| [(cx + d * (ox - 5.0), cy - 6.0), (cx + d * (ox + 3.0), cy), (cx + d * (ox - 5.0), cy + 6.0)];
+                    r.fill_poly(&tri(-3.0), txt, 0.92);
+                    r.fill_poly(&tri(5.0), txt, 0.92);
+                    let bx = if d > 0.0 { cx + 8.5 } else { cx - 10.5 };
+                    r.fill_rrect(bx, cy - 6.0, 2.0, 12.0, 1.0, txt, 0.92);
+                }
             }
         }
     }

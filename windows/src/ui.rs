@@ -328,6 +328,27 @@ impl Renderer {
         unsafe { self.t().DrawRoundedRectangle(&rr, self.b(c, a), sw, None) };
     }
 
+    /// Filled polygon with slightly rounded joins (icons: play, skip).
+    pub fn fill_poly(&self, pts: &[(f32, f32)], c: Rgb, a: f32) {
+        if pts.len() < 3 {
+            return;
+        }
+        unsafe {
+            let Ok(g) = self.d2d.CreatePathGeometry() else { return };
+            let Ok(s) = g.Open() else { return };
+            s.BeginFigure(pt(pts[0].0, pts[0].1), D2D1_FIGURE_BEGIN_FILLED);
+            for p in &pts[1..] {
+                s.AddLine(pt(p.0, p.1));
+            }
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+            let _ = s.Close();
+            let t = self.t();
+            t.FillGeometry(&g, self.b(c, a), None);
+            // A hairline stroke in the same colour rounds the corners a touch.
+            t.DrawGeometry(&g, self.b(c, a), 1.6, None);
+        }
+    }
+
     pub fn text(&self, s: &str, f: &IDWriteTextFormat, x: f32, y: f32, w: f32, h: f32, c: Rgb, a: f32) {
         let wide: Vec<u16> = s.encode_utf16().collect();
         unsafe {
