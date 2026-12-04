@@ -4,6 +4,8 @@
 mod ai;
 mod anim;
 mod app;
+mod capture;
+mod clock;
 mod config;
 mod media;
 mod sys;
@@ -96,6 +98,10 @@ fn main() {
         APP = Box::into_raw(Box::new(a));
         let a = app().unwrap();
 
+        if args.get(1).map(|s| s.as_str()) == Some("--capture") {
+            capture::run(a, args.get(2).map(|s| s.as_str()).unwrap_or("capture"));
+            return;
+        }
         a.vol = sys::VolumeWatch::new(hwnd.0 as usize, WM_VOL);
         sys::tray(hwnd, WM_TRAY, icon, "Dynamic Island", true);
         let _ = RegisterHotKey(Some(hwnd), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);
