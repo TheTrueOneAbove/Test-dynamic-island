@@ -730,11 +730,18 @@ impl App {
                 } else if liquid {
                     // True liquid glass: the live background, blurred + saturated and magnified
                     // a little (lensing), then a thin tint, a sheen, and a specular rim.
+                    // Real liquid glass: the live background seen through a clear slab. The
+                    // centre stays sharp; the rim refracts (with a hint of dispersion). A very
+                    // light frost and a little extra saturation, then a tint that deepens only
+                    // as much as the background's brightness needs for legible content.
                     let bb = D2D_RECT_F { left: ix, top: iy, right: ix + w, bottom: iy + h };
-                    r.fill_backdrop(&g, ix + w / 2.0, iy + h / 2.0, 1.07, 12.0, bb);
-                    r.fill_shape_grad(&g, &[(0.0, bg_top, 0.30 + 0.16 * act), (1.0, bg_bot, 0.42 + 0.18 * act)], iy, iy + h);
-                    r.fill_shape_grad(&g, &[(0.0, [1.0; 3], 0.20), (0.30, [1.0; 3], 0.05), (0.55, [1.0; 3], 0.0)], iy, iy + h);
-                    r.stroke_shape_grad(&g, &[(0.0, [1.0; 3], 0.75), (0.35, [1.0; 3], 0.12), (0.8, [1.0; 3], 0.10), (1.0, [1.0; 3], 0.45)], iy, iy + h, 1.3);
+                    let lum = r.refract(ix, iy, w, h, rad);
+                    r.fill_backdrop(&g, ix + w / 2.0, iy + h / 2.0, 1.0, 1.1, 1.25, bb);
+                    let need = (0.10 + 0.55 * anim::smooth(0.25, 0.85, lum)) * (0.55 + 0.45 * act);
+                    r.fill_shape_grad(&g, &[(0.0, bg_top, need * 0.85), (1.0, bg_bot, need)], iy, iy + h);
+                    // Specular: a bright top-edge highlight and a faint inner glow at the bottom.
+                    r.fill_shape_grad(&g, &[(0.0, [1.0; 3], 0.16), (0.18, [1.0; 3], 0.03), (0.5, [1.0; 3], 0.0), (0.92, [1.0; 3], 0.0), (1.0, [1.0; 3], 0.07)], iy, iy + h);
+                    r.stroke_shape_grad(&g, &[(0.0, [1.0; 3], 0.85), (0.3, [1.0; 3], 0.16), (0.7, [1.0; 3], 0.08), (1.0, [1.0; 3], 0.50)], iy, iy + h, 1.0);
                 } else if glass {
                     // Glass: a translucent tinted body (the desktop shows through), a soft sheen
                     // across the top third, and a bright rim light that fades downwards.
