@@ -27,6 +27,15 @@ use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindowIndirect, UPDAT
 pub const LAYER_W: f32 = 440.0;
 pub const LAYER_H: f32 = 244.0;
 
+/// Cached refraction field for the current island shape (rebuilt only when it changes).
+#[derive(Default)]
+struct Refr {
+    key: [i32; 6],
+    /// Per pixel of the island's box: sample offset (dx, dy) in px and rim weight (0 centre .. 1 edge).
+    field: Vec<(f32, f32, f32)>,
+    out: Vec<u8>,
+}
+
 pub struct Renderer {
     pub dw: IDWriteFactory,
     pub rt: ID2D1DCRenderTarget,
@@ -42,6 +51,7 @@ pub struct Renderer {
     grab: Option<(HDC, HBITMAP, HGDIOBJ, *mut u8)>,
     sat: Option<ID2D1Effect>,
     glass_blur: Option<ID2D1Effect>,
+    refr: RefCell<Refr>,
     mem: HDC,
     dib: HBITMAP,
     old: HGDIOBJ,
@@ -214,7 +224,7 @@ impl Renderer {
             }
 
             Ok(Renderer {
-                dw, rt, cur: RefCell::new(main.clone()), main, d2d, dc, blur, layers, mask, backdrop, grab, sat, glass_blur, mem, dib, old,
+                dw, rt, cur: RefCell::new(main.clone()), main, d2d, dc, blur, layers, mask, backdrop, grab, sat, glass_blur, refr: RefCell::new(Refr::default()), mem, dib, old,
                 bits: bits as *mut u8, brush, scale, wpx, hpx,
                 dirty: RefCell::new(RECT { left: 0, top: 0, right: wpx, bottom: hpx }),
                 f_title, f_sub, f_small, f_body, f_big, f_icon, f_icon_l,
@@ -405,6 +415,10 @@ impl Renderer {
 
     /// Load a whole synthetic backdrop (window-sized BGRA), used by `--capture`.
     pub fn set_backdrop_pixels(&self, px: &[u8]) {
+        if let Some((_, _, _, g)) = self.grab {
+            let n = (self.wpx * self.hpx * 4) as usize;
+            unsafe { std::ptr::copy_nonoverlapping(px.as_ptr(), g, n.min(px.len())) };
+        }
         if let Some(bd) = &self.backdrop {
             unsafe {
                 let _ = bd.CopyFromMemory(None, px.as_ptr() as *const _, (self.wpx * 4) as u32);
@@ -412,9 +426,120 @@ impl Renderer {
         }
     }
 
+    /// Real liquid glass: bends the captured background through the island's edge like a
+    /// thick glass slab. The middle stays clear; within a rim band the sample point is pushed
+    /// outwards along the edge normal (more strongly nearer the edge), so the rim shows the
+    /// background from just outside the island, compressed and curved. Red and blue are
+    /// displaced by slightly different amounts (dispersion). The result is written into the
+    /// backdrop bitmap over the island's box. Returns the mean luminance (0..1) of what's
+    /// behind, so the caller can darken the tint over bright backgrounds.
+    pub fn refract(&self, ix: f32, iy: f32, w: f32, h: f32, rad: f32) -> f32 {
+        let (Some(bd), Some((_, _, _, src))) = (&self.backdrop, self.grab) else { return 0.0 };
+        let s = self.scale;
+        let x0 = ((ix * s).floor() as i32).clamp(0, self.wpx);
+        let y0 = ((iy * s).floor() as i32).clamp(0, self.hpx);
+        let x1 = (((ix + w) * s).ceil() as i32).clamp(0, self.wpx);
+        let y1 = (((iy + h) * s).ceil() as i32).clamp(0, self.hpx);
+        let (bw, bh) = (x1 - x0, y1 - y0);
+        if bw <= 2 || bh <= 2 {
+            return 0.0;
+        }
+        let mut c = self.refr.borrow_mut();
+        let key = [x0, y0, bw, bh, (w * s * 4.0) as i32 ^ ((h * s * 4.0) as i32) << 12, (rad * s * 4.0) as i32];
+        if c.key != key || c.field.len() != (bw * bh) as usize {
+            c.key = key;
+            c.field.clear();
+            c.field.reserve((bw * bh) as usize);
+            let (cx, cy) = ((ix + w / 2.0) * s, (iy + h / 2.0) * s);
+            let (hw, hh) = (w * s / 2.0, h * s / 2.0);
+            let r = (rad * s).min(hw).min(hh);
+            // Rim band: ~15 dip, but never more than 40% of the short side (thin pills).
+            let band = (15.0 * s).min(hw.min(hh) * 0.8).max(2.0);
+            let push = band * 0.85;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let (px, py) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                    let (qx, qy) = (px.abs() - (hw - r), py.abs() - (hh - r));
+                    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+                    let sd = outside + qx.max(qy).min(0.0) - r; // < 0 inside
+                    let depth = -sd;
+                    if depth >= band || depth < -1.0 {
+                        c.field.push((0.0, 0.0, 0.0));
+                        continue;
+                    }
+                    let (nx, ny) = if qx > 0.0 && qy > 0.0 {
+                        let l = outside.max(1e-4);
+                        (qx / l * px.signum(), qy / l * py.signum())
+                    } else if qx > qy {
+                        (px.signum(), 0.0)
+                    } else {
+                        (0.0, py.signum())
+                    };
+                    // Circular-arc profile of a glass bevel: steep at the edge, flat inside.
+                    let t = (1.0 - depth.max(0.0) / band).clamp(0.0, 1.0);
+                    let k = 1.0 - (1.0 - t * t).max(0.0).sqrt();
+                    let d = push * (k * 0.75 + t * t * 0.25);
+                    c.field.push((nx * d, ny * d, t));
+                }
+            }
+        }
+        let n = (bw * bh * 4) as usize;
+        if c.out.len() < n {
+            c.out.resize(n, 255);
+        }
+        let (wpx, hpx) = (self.wpx, self.hpx);
+        let sample = |x: f32, y: f32, ch: usize| -> f32 {
+            let x = x.clamp(0.0, (wpx - 1) as f32 - 0.001);
+            let y = y.clamp(0.0, (hpx - 1) as f32 - 0.001);
+            let (xi, yi) = (x as i32, y as i32);
+            let (fx, fy) = (x - xi as f32, y - yi as f32);
+            let i = ((yi * wpx + xi) * 4) as usize + ch;
+            let row = (wpx * 4) as usize;
+            unsafe {
+                let a = *src.add(i) as f32;
+                let b = *src.add(i + 4) as f32;
+                let cc = *src.add(i + row) as f32;
+                let dd = *src.add(i + row + 4) as f32;
+                (a + (b - a) * fx) + ((cc + (dd - cc) * fx) - (a + (b - a) * fx)) * fy
+            }
+        };
+        let mut lum = 0.0f64;
+        let Refr { field, out, .. } = &mut *c;
+        for yy in 0..bh {
+            for xx in 0..bw {
+                let fi = (yy * bw + xx) as usize;
+                let (dx, dy, t) = field[fi];
+                let (x, y) = ((x0 + xx) as f32, (y0 + yy) as f32);
+                let o = fi * 4;
+                let (bb, g, rr) = if t <= 0.0 {
+                    let i = (((y0 + yy) * wpx + x0 + xx) * 4) as usize;
+                    unsafe { (*src.add(i) as f32, *src.add(i + 1) as f32, *src.add(i + 2) as f32) }
+                } else {
+                    // Dispersion: red bends a touch more, blue a touch less.
+                    let disp = 1.0 + 0.12 * t;
+                    (
+                        sample(x + dx * (2.0 - disp), y + dy * (2.0 - disp), 0),
+                        sample(x + dx, y + dy, 1),
+                        sample(x + dx * disp, y + dy * disp, 2),
+                    )
+                };
+                lum += (0.0722 * bb + 0.7152 * g + 0.2126 * rr) as f64;
+                out[o] = bb as u8;
+                out[o + 1] = g as u8;
+                out[o + 2] = rr as u8;
+                out[o + 3] = 255;
+            }
+        }
+        unsafe {
+            let dst = D2D_RECT_U { left: x0 as u32, top: y0 as u32, right: x1 as u32, bottom: y1 as u32 };
+            let _ = bd.CopyFromMemory(Some(&dst), out.as_ptr() as *const _, (bw * 4) as u32);
+        }
+        (lum / (bw * bh) as f64 / 255.0) as f32
+    }
+
     /// Fill the island with the blurred, saturated backdrop, magnified by `lens` about the
     /// island's centre (cx, cy) so the edges bend the background like a thick glass lens.
-    pub fn fill_backdrop(&self, mask: &ID2D1PathGeometry, cx: f32, cy: f32, lens: f32, blur: f32, bbox: D2D_RECT_F) {
+    pub fn fill_backdrop(&self, mask: &ID2D1PathGeometry, cx: f32, cy: f32, lens: f32, blur: f32, sat: f32, bbox: D2D_RECT_F) {
         let (Some(dc), Some(bd), Some(gb), Some(st)) = (&self.dc, &self.backdrop, &self.glass_blur, &self.sat) else { return };
         unsafe {
             let params = D2D1_LAYER_PARAMETERS {
@@ -428,6 +553,7 @@ impl Renderer {
             };
             self.rt.PushLayer(&params, &self.mask);
             gb.SetInput(0, bd, true);
+            let _ = st.SetValue(D2D1_SATURATION_PROP_SATURATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &sat.to_le_bytes());
             let _ = gb.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &blur.to_le_bytes());
             if let Ok(img) = st.GetOutput() {
                 let m = Matrix3x2 { m11: lens, m12: 0.0, m21: 0.0, m22: lens, m31: cx - cx * lens, m32: cy - cy * lens };
