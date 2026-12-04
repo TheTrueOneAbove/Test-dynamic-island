@@ -1,10 +1,10 @@
 //! Island state machine, layout, drawing and input handling.
 use crate::ai::{self, Turn};
-use crate::anim::Spring;
+use crate::anim::{self, Spring};
 use crate::config::{theme_for, Config, Rgb, Shape, Theme};
 use crate::media::{MediaCmd, Snapshot};
 use crate::sys::{self, Tts, VolumeWatch};
-use crate::ui::Renderer;
+use crate::ui::{Renderer, LAYER_H};
 use crate::voice::VoiceCmd;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -41,6 +41,9 @@ pub const ID_ASK: usize = 160;
 pub const ID_OPEN_CFG: usize = 161;
 pub const ID_RELOAD: usize = 162;
 pub const ID_TEST: usize = 163;
+pub const ID_MAT_SOLID: usize = 170;
+pub const ID_MAT_GLASS: usize = 171;
+pub const ID_REDUCE: usize = 172;
 pub const ID_QUIT: usize = 199;
 
 pub struct MediaState {
@@ -84,6 +87,12 @@ enum Kind {
     Reply,
 }
 
+struct Outgoing {
+    layer: usize,
+    tw: f32,
+    th: f32,
+}
+
 pub struct App {
     pub cfg: Config,
     pub theme: Theme,
@@ -91,10 +100,19 @@ pub struct App {
     pub r: Renderer,
     pub scale: f32,
     pub mon: RECT,
+    // geometry
     w: Spring,
     h: Spring,
     rad: Spring,
-    ca: f32,
+    press: Spring,
+    // content cross-fade
+    cin: Spring,
+    cout: Spring,
+    in_delay: f32,
+    layer: usize,
+    out: Option<Outgoing>,
+    cur_tw: f32,
+    cur_th: f32,
     pub hover: bool,
     pub toast: Option<(Toast, Instant)>,
     pub cl: Cl,
@@ -110,14 +128,17 @@ pub struct App {
     pub animating: bool,
     pub dirty: bool,
     last: Instant,
+    pub last_frame: Instant,
+    rest: bool,
     t0: Instant,
     pub suppressed: bool,
     ac_prev: Option<bool>,
     low_sent: bool,
     shift: (f32, f32),
     slow_n: u32,
-    tick_on: bool,
     last_kind: Kind,
+    prev_box: RECT,
+    region: Option<(i32, i32, i32, i32, i32)>,
     pub from_voice: bool,
     pub icon: HICON,
 }
@@ -140,29 +161,48 @@ pub fn monitor_info(hwnd: Option<HWND>) -> (RECT, f32) {
     }
 }
 
+fn union(a: RECT, b: RECT) -> RECT {
+    if a.right <= a.left || a.bottom <= a.top {
+        return b;
+    }
+    if b.right <= b.left || b.bottom <= b.top {
+        return a;
+    }
+    RECT { left: a.left.min(b.left), top: a.top.min(b.top), right: a.right.max(b.right), bottom: a.bottom.max(b.bottom) }
+}
+
 impl App {
     pub fn new(hwnd: HWND, cfg: Config, media_tx: Sender<MediaCmd>, voice_tx: Sender<VoiceCmd>, icon: HICON) -> Option<App> {
         let (mon, dpi_scale) = monitor_info(None);
         let scale = dpi_scale * cfg.scale.clamp(0.6, 2.0);
         let r = Renderer::new(WIN_W, WIN_H, scale).ok()?;
         let theme = theme_for(&cfg);
+        let now = crate::clock::now();
+        let full = RECT { left: 0, top: 0, right: r.wpx, bottom: r.hpx };
         let mut a = App {
             cfg, theme, hwnd, r, scale, mon,
-            w: Spring::new(0.0), h: Spring::new(0.0), rad: Spring::new(14.0),
-            ca: 0.0, hover: false, toast: None, cl: Cl::Off, cl_until: None, media: None,
+            w: Spring::new(0.0), h: Spring::new(0.0), rad: Spring::new(16.0), press: Spring::with(1.0, anim::PRESS),
+            cin: Spring::with(0.0, anim::CONTENT), cout: Spring::with(0.0, anim::Preset::new(0.20, 1.0)),
+            in_delay: 0.0, layer: 0, out: None, cur_tw: 0.0, cur_th: 0.0,
+            hover: false, toast: None, cl: Cl::Off, cl_until: None, media: None,
             media_tx, voice_tx, history: Vec::new(), tts: Tts::new(), vol: None,
             prompt: HWND::default(), edit: HWND::default(),
-            animating: true, dirty: true, last: crate::clock::now(), t0: crate::clock::now(),
+            animating: true, dirty: true, last: now, last_frame: now, rest: true, t0: now,
             suppressed: false, ac_prev: None, low_sent: false, shift: (0.0, 0.0), slow_n: 0,
-            tick_on: false, last_kind: Kind::Idle, from_voice: false, icon,
+            last_kind: Kind::Idle, prev_box: full, region: None, from_voice: false, icon,
         };
         a.retarget();
+        a.apply_material();
         Some(a)
     }
 
     // ---------- geometry / state ----------
     fn notch(&self) -> bool {
         self.cfg.shape == Shape::Notch
+    }
+
+    fn glass(&self) -> bool {
+        self.cfg.material == "glass" && !self.cfg.oled
     }
 
     fn top(&self) -> f32 {
@@ -189,50 +229,74 @@ impl App {
         Kind::Idle
     }
 
+    /// (width, height, corner radius) in DIPs for each state.
     fn target(&self, k: Kind) -> (f32, f32, f32) {
         let notch = self.notch();
         match k {
             Kind::Idle => {
-                if !self.cfg.idle_visible { (0.0, 0.0, 0.0) } else if notch { (176.0, 32.0, 16.0) } else { (104.0, 30.0, 15.0) }
+                if !self.cfg.idle_visible { (0.0, 0.0, 0.0) } else if notch { (184.0, 32.0, 14.0) } else { (124.0, 32.0, 16.0) }
             }
-            Kind::MediaC => (if notch { 270.0 } else { 252.0 }, 38.0, if notch { 18.0 } else { 19.0 }),
-            Kind::MediaX => (404.0, 128.0, 30.0),
-            Kind::Vol | Kind::Bat => (252.0, 48.0, if notch { 20.0 } else { 24.0 }),
-            Kind::Note => (368.0, 70.0, 28.0),
-            Kind::Listen | Kind::Think => (232.0, 54.0, if notch { 22.0 } else { 27.0 }),
+            Kind::MediaC => (if notch { 284.0 } else { 268.0 }, 36.0, 18.0),
+            Kind::MediaX => (408.0, 134.0, if notch { 30.0 } else { 36.0 }),
+            Kind::Vol | Kind::Bat => (264.0, 46.0, 23.0),
+            Kind::Note => (372.0, 72.0, if notch { 26.0 } else { 32.0 }),
+            Kind::Listen | Kind::Think => (244.0, 52.0, 26.0),
             Kind::Reply => {
                 let th = match &self.cl {
                     Cl::Reply(_, h) | Cl::Error(_, h) => *h,
                     _ => 20.0,
                 };
-                (424.0, (th + 62.0).clamp(88.0, 232.0), 30.0)
+                (424.0, (th + 66.0).clamp(92.0, LAYER_H - 4.0), if notch { 28.0 } else { 34.0 })
             }
         }
     }
 
+    /// Does this state animate continuously (equaliser, listening orb, thinking dots)?
+    pub fn live(&self) -> bool {
+        let moving = match self.last_kind {
+            Kind::Listen | Kind::Think => true,
+            Kind::MediaC | Kind::MediaX => self.media.as_ref().map(|m| m.playing).unwrap_or(false),
+            _ => false,
+        };
+        moving && !self.suppressed
+    }
+
     pub fn retarget(&mut self) {
         let k = self.kind();
-        if k != self.last_kind {
-            self.ca = 0.0;
-            self.last_kind = k;
+        let (tw, th, tr) = self.target(k);
+        let (ow, oh) = (self.w.target, self.h.target);
+        let p = if self.cfg.reduce_motion {
+            anim::CALM
+        } else if tw * th > ow * oh + 1.0 {
+            anim::EXPAND
+        } else if tw * th < ow * oh - 1.0 {
+            anim::COLLAPSE
+        } else {
+            anim::SWAP
+        };
+        if (tw, th, tr) != (ow, oh, self.rad.target) {
+            self.w.set_with(tw, p);
+            self.h.set_with(th, p);
+            self.rad.set_with(tr, p);
         }
-        let (w, h, r) = self.target(k);
-        self.w.set(w);
-        self.h.set(h);
-        self.rad.set(r);
-        self.animating = true;
-        let need_tick = matches!(k, Kind::Listen | Kind::Think)
-            || (matches!(k, Kind::MediaC | Kind::MediaX) && self.media.as_ref().map(|m| m.playing).unwrap_or(false));
-        if need_tick != self.tick_on {
-            self.tick_on = need_tick;
-            unsafe {
-                if need_tick {
-                    SetTimer(Some(self.hwnd), T_TICK, 50, None);
-                } else {
-                    let _ = KillTimer(Some(self.hwnd), T_TICK);
+        if k != self.last_kind || (tw, th) != (self.cur_tw, self.cur_th) {
+            if k != self.last_kind {
+                // Freeze what's on screen now into the outgoing layer and fade it away.
+                if self.cin.x > 0.02 && self.cur_tw > 0.0 {
+                    self.out = Some(Outgoing { layer: self.layer, tw: self.cur_tw, th: self.cur_th });
+                    self.cout.snap(self.cin.x.min(1.0));
+                    self.cout.set(0.0);
+                    self.layer ^= 1;
                 }
+                self.cin.snap(0.0);
+                // New content waits a beat so the shape leads, like iOS.
+                self.in_delay = if self.cfg.reduce_motion { 0.0 } else if p.response == anim::EXPAND.response { 0.075 } else { 0.035 };
+                self.last_kind = k;
             }
+            self.cur_tw = tw;
+            self.cur_th = th;
         }
+        self.animating = true;
     }
 
     fn arm_expiry(&self) {
@@ -293,17 +357,40 @@ impl App {
     }
 
     pub fn reply(&mut self, text: String, error: bool) {
-        let h = self.r.measure(&text, &self.r.f_body, 424.0 - 40.0);
+        let h = self.r.measure(&text, &self.r.f_body, 424.0 - 44.0);
         let secs = (4.0 + text.chars().count() as f32 * 0.07).clamp(5.0, 25.0);
         self.set_cl(if error { Cl::Error(text, h) } else { Cl::Reply(text, h) }, Some(secs));
+    }
+
+    /// Re-apply visual settings without saving (used by `--capture`).
+    pub fn restyle(&mut self) {
+        self.theme = theme_for(&self.cfg);
+        self.retarget();
+        self.apply_material();
+        self.prev_box = RECT { left: 0, top: 0, right: self.r.wpx, bottom: self.r.hpx };
     }
 
     pub fn apply_cfg(&mut self) {
         self.theme = theme_for(&self.cfg);
         self.retarget();
+        self.apply_material();
+        self.prev_box = RECT { left: 0, top: 0, right: self.r.wpx, bottom: self.r.hpx };
         self.dirty = true;
         let _ = self.voice_tx.send(if self.cfg.voice { VoiceCmd::Enable } else { VoiceCmd::Disable });
         self.cfg.save();
+    }
+
+    /// Glass: ask DWM for a blurred backdrop behind the window, clipped (via the window
+    /// region) to the island's silhouette. Solid: no backdrop, no region.
+    fn apply_material(&mut self) {
+        let on = self.glass();
+        sys::set_backdrop_blur(self.hwnd, on);
+        if !on && self.region.is_some() {
+            self.region = None;
+            unsafe {
+                let _ = SetWindowRgn(self.hwnd, None, true);
+            }
+        }
     }
 
     pub fn rebuild_display(&mut self) {
@@ -315,6 +402,8 @@ impl App {
             if let Some(m) = &mut self.media {
                 m.art = None;
             }
+            self.prev_box = RECT { left: 0, top: 0, right: self.r.wpx, bottom: self.r.hpx };
+            self.region = None;
             self.animating = true;
         }
     }
@@ -356,6 +445,7 @@ impl App {
     }
 
     pub fn on_volume(&mut self, level: f32, muted: bool) {
+        // Re-showing the same toast just updates it in place (no cross-fade).
         self.show_toast(Toast::Volume { level, muted }, 1.6);
     }
 
@@ -365,7 +455,6 @@ impl App {
             // Re-assert top-most (full-screen apps can steal it) – cheap, no activation.
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
-        // Hide during exclusive-fullscreen games / presentations.
         let sup = self.cfg.hide_in_games && sys::game_fullscreen();
         if sup != self.suppressed {
             self.suppressed = sup;
@@ -374,7 +463,6 @@ impl App {
             }
             self.dirty = true;
         }
-        // Battery / charger events.
         if let Some(p) = sys::power() {
             if let Some(prev) = self.ac_prev {
                 if prev != p.ac {
@@ -401,162 +489,319 @@ impl App {
             self.shift = (0.0, 0.0);
             self.dirty = true;
         }
-        // Media progress while expanded & paused doesn't move; playing is covered by T_TICK.
+        // Expanded + paused: the progress text doesn't move, nothing to do.
+    }
+
+    pub fn press(&mut self, down: bool) {
+        if self.cfg.reduce_motion {
+            return;
+        }
+        self.press.set(if down { 0.955 } else { 1.0 });
+        self.animating = true;
     }
 
     // ---------- frame ----------
     pub fn frame(&mut self) {
         let now = crate::clock::now();
-        let dt = now.duration_since(self.last).as_secs_f32().min(0.05);
+        // Coming from rest, the wall-clock gap is meaningless: start with one nominal frame
+        // instead of a jump. Otherwise integrate real elapsed time (refresh-rate independent).
+        let dt = if self.rest { 1.0 / 60.0 } else { now.duration_since(self.last).as_secs_f32().min(0.05) };
         self.last = now;
-        let (k, c) = (300.0, 26.0);
-        self.w.step(dt, k, c);
-        self.h.step(dt, k, c);
-        self.rad.step(dt, k, c);
-        self.ca = (self.ca + dt * 5.5).min(1.0);
+        self.last_frame = now;
+        self.rest = false;
+
+        if self.in_delay > 0.0 {
+            self.in_delay -= dt;
+            if self.in_delay <= 0.0 {
+                self.cin.set(1.0);
+            }
+        } else if self.cin.target != 1.0 {
+            self.cin.set(1.0);
+        }
+        for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.cout] {
+            s.step(dt);
+        }
+        if self.out.is_some() && self.cout.x <= 0.01 && self.cout.v.abs() < 0.05 {
+            self.out = None;
+        }
         self.dirty = false;
         if !self.suppressed {
             self.render();
         }
-        let done = self.w.settled() && self.h.settled() && self.rad.settled() && self.ca >= 1.0;
+        let done = self.w.settled_eps(0.2)
+            && self.h.settled_eps(0.2)
+            && self.rad.settled_eps(0.2)
+            && self.press.settled_eps(0.002)
+            && self.cin.settled_eps(0.003)
+            && self.cin.target == 1.0
+            && self.in_delay <= 0.0
+            && self.out.is_none();
         if done {
-            self.w.finish();
-            self.h.finish();
-            self.rad.finish();
+            for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin] {
+                s.finish();
+            }
+            if !self.live() {
+                // One last exact frame at the settled values.
+                if !self.suppressed {
+                    self.render();
+                }
+                self.rest = true;
+            }
         }
         self.animating = !done;
     }
 
     fn render(&mut self) {
-        // Lazily (re)create the art bitmap for the current render target.
         if let Some(m) = &mut self.media {
             if m.art.is_none() && !m.art_px.is_empty() {
                 m.art = self.r.make_bitmap(&m.art_px, 144, 144);
             }
         }
-        let r = &self.r;
-        let th = self.theme;
         let notch = self.notch();
         let oled = self.cfg.oled;
+        let glass = self.glass();
+        let sc = self.scale;
+        let p = self.press.x;
+        let (w, h) = (self.w.x.max(0.0) * p, self.h.x.max(0.0) * (1.0 - (1.0 - p) * 0.6));
+        let ix = (WIN_W - w) / 2.0 + self.shift.0;
+        let iy = self.top() + self.shift.1;
+        let rad = self.rad.x.max(0.0).min(h / 2.0).min(w / 2.0);
+        let visible = w >= 1.0 && h >= 1.0;
+
+        // Dirty rect = this frame's island (+ shadow) ∪ last frame's.
+        let cur_box = if visible {
+            let (ml, mt, mb) = (18.0, 8.0, 28.0);
+            RECT {
+                left: ((ix - ml) * sc).floor() as i32,
+                top: ((iy - mt) * sc).floor().max(0.0) as i32,
+                right: ((ix + w + ml) * sc).ceil() as i32,
+                bottom: ((iy + h + mb) * sc).ceil() as i32,
+            }
+        } else {
+            RECT::default()
+        };
+        let dirty = union(self.prev_box, cur_box);
+        self.prev_box = cur_box;
+
+        // Glass: keep the window region (and thus DWM's blurred backdrop) on the silhouette.
+        if glass {
+            let reg = if visible {
+                let rp = ((rad + 1.0) * sc * 2.0).round() as i32;
+                let x0 = ((ix - 0.5) * sc).floor() as i32;
+                let y0 = ((iy - 0.5) * sc).floor() as i32;
+                (x0, y0, ((ix + w + 0.5) * sc).ceil() as i32, ((iy + h + 0.5) * sc).ceil() as i32, rp)
+            } else {
+                (0, 0, 1, 1, 0)
+            };
+            if self.region != Some(reg) {
+                self.region = Some(reg);
+                unsafe {
+                    let rg = if notch && visible {
+                        // Square top, round bottom.
+                        let a = CreateRectRgn(reg.0, reg.1, reg.2, reg.1 + (reg.3 - reg.1) / 2);
+                        let b = CreateRoundRectRgn(reg.0, reg.1, reg.2 + 1, reg.3 + 1, reg.4, reg.4);
+                        let _ = CombineRgn(Some(a), Some(a), Some(b), RGN_OR);
+                        let _ = DeleteObject(b.into());
+                        a
+                    } else {
+                        CreateRoundRectRgn(reg.0, reg.1, reg.2 + 1, reg.3 + 1, reg.4, reg.4)
+                    };
+                    let _ = SetWindowRgn(self.hwnd, Some(rg), false);
+                }
+            }
+        }
+
+        let th = self.theme;
+        let art_accent = if self.cfg.dynamic_accent && !oled { self.media.as_ref().and_then(|m| m.accent) } else { None };
+        let accent = art_accent.unwrap_or(th.accent);
+        let accent2 = art_accent.map(|a| lerp(a, th.accent2, 0.5)).unwrap_or(th.accent2);
+        let txt: Rgb = if oled { [0.82; 3] } else { [0.97; 3] };
+        let sub: Rgb = if oled { [0.52; 3] } else { [0.66; 3] };
+        let t = crate::clock::since(self.t0).as_secs_f32();
+
+        // 1) Live content into the incoming layer, laid out at its final size.
         let kind = self.last_kind;
-        let (w, h) = (self.w.x.max(0.0), self.h.x.max(0.0));
-        r.begin();
-        if w >= 2.0 && h >= 2.0 {
-            let ix = (WIN_W - w) / 2.0 + self.shift.0;
-            let iy = self.top() + self.shift.1;
-            let rad = self.rad.x.max(0.0);
-            let t = crate::clock::since(self.t0).as_secs_f32();
+        let (tw, tht) = (self.cur_tw, self.cur_th);
+        if visible && self.cin.x > 0.004 {
+            self.r.begin_layer(self.layer);
+            self.draw_content(kind, tw, tht, accent, accent2, txt, sub, t);
+            self.r.end_layer(self.layer);
+        }
 
-            // Accent: album-art colour (if enabled) otherwise the theme's.
-            let art_accent = if self.cfg.dynamic_accent && !oled { self.media.as_ref().and_then(|m| m.accent) } else { None };
-            let accent = art_accent.unwrap_or(th.accent);
-            let accent2 = art_accent.map(|a| lerp(a, th.accent2, 0.5)).unwrap_or(th.accent2);
-            let txt: Rgb = if oled { [0.82; 3] } else { [0.97; 3] };
-            let sub: Rgb = if oled { [0.52; 3] } else { [0.68; 3] };
-
-            if !notch && !oled {
-                for (i, grow) in [7.0f32, 4.5, 2.5].iter().enumerate() {
-                    r.fill_rrect(ix - grow, iy - grow * 0.4, w + grow * 2.0, h + grow * 1.6, rad + grow, [0.0; 3], 0.05 + 0.02 * i as f32);
-                }
-            }
+        // 2) Compose the frame.
+        let r = &self.r;
+        r.begin(dirty);
+        if visible {
             if let Ok(g) = r.shape(ix, iy, w, h, rad, if notch { 12.0 } else { 0.0 }) {
-                let _ = r.fill_shape(&g, th.bg_top, th.bg_bot, iy, iy + h, 1.0);
-                if !oled && !notch {
-                    r.stroke_shape(&g, accent, 0.20, 1.0);
+                if !notch && !oled && !glass {
+                    r.soft_shadow(ix, iy, w, h, rad, 1.0);
+                }
+                if oled {
+                    r.fill_shape(&g, [0.0; 3], [0.0; 3], iy, iy + h, 1.0);
+                } else if glass {
+                    // Tinted glass over DWM's blurred backdrop: a translucent body, a soft sheen
+                    // across the top third, and a bright rim light that fades downwards.
+                    r.fill_shape_grad(&g, &[(0.0, th.bg_top, 0.38), (1.0, th.bg_bot, 0.58)], iy, iy + h);
+                    r.fill_shape_grad(&g, &[(0.0, [1.0; 3], 0.16), (0.38, [1.0; 3], 0.04), (0.6, [1.0; 3], 0.0)], iy, iy + h);
+                    r.stroke_shape_grad(&g, &[(0.0, [1.0; 3], 0.55), (0.5, [1.0; 3], 0.14), (1.0, [1.0; 3], 0.28)], iy, iy + h, 1.2);
+                } else {
+                    r.fill_shape(&g, th.bg_top, th.bg_bot, iy, iy + h, 1.0);
+                    if !notch {
+                        r.stroke_shape_grad(&g, &[(0.0, [1.0; 3], 0.13), (1.0, accent, 0.10)], iy, iy + h, 1.0);
+                    }
+                }
+                // Content: centred horizontally, vertically centred in the live shape. Scale and
+                // blur follow the fade so text "focuses" in and "defocuses" out.
+                let cx = ix + w / 2.0;
+                let blur_k = if r.has_blur() && !self.cfg.reduce_motion { 7.0 } else { 0.0 };
+                if let Some(o) = &self.out {
+                    let a = self.cout.x.clamp(0.0, 1.0);
+                    let s = (0.93 + 0.07 * a) * p;
+                    r.composite(o.layer, &g, cx - o.tw * s / 2.0, iy + (h - o.th * s) / 2.0, s, a * a, (1.0 - a) * blur_k);
+                }
+                let a = self.cin.x.clamp(0.0, 1.0);
+                if a > 0.004 {
+                    let s = (0.9 + 0.1 * self.cin.x.min(1.04)) * p;
+                    let fade = anim::smooth(0.0, 0.85, a);
+                    r.composite(self.layer, &g, cx - tw * s / 2.0, iy + (h - tht * s) / 2.0, s, fade, (1.0 - a) * blur_k);
                 }
             }
-
-            let a = self.ca * self.ca;
-            r.clip(ix + 2.0, iy, w - 4.0, h);
-            match kind {
-                Kind::Idle => {
-                    if !oled && !notch {
-                        r.fill_ellipse(ix + w - 17.0, iy + h / 2.0, 3.0, accent2, 0.55 * a);
-                    }
-                }
-                Kind::MediaC => self.draw_media_compact(ix, iy, w, h, accent, accent2, txt, a, t),
-                Kind::MediaX => self.draw_media_expanded(ix, iy, w, h, accent, accent2, txt, sub, a, t),
-                Kind::Vol => {
-                    if let Some((Toast::Volume { level, muted }, _)) = &self.toast {
-                        let cy = iy + h / 2.0;
-                        let ch = if *muted || *level <= 0.001 { '\u{E74F}' } else { '\u{E767}' };
-                        r.glyph(ch, ix + 14.0, cy - 14.0, 28.0, 28.0, 18.0, txt, a);
-                        let (x0, x1) = (ix + 52.0, ix + w - 50.0);
-                        r.fill_rrect(x0, cy - 3.0, x1 - x0, 6.0, 3.0, [1.0; 3], 0.14 * a);
-                        let fw = (x1 - x0) * if *muted { 0.0 } else { level.clamp(0.0, 1.0) };
-                        if fw > 1.0 {
-                            r.fill_rrect(x0, cy - 3.0, fw.max(6.0), 6.0, 3.0, accent, a);
-                        }
-                        r.text(&format!("{}", (level * 100.0).round() as i32), &r.f_sub, x1 + 10.0, cy - 10.0, 34.0, 20.0, sub, a);
-                    }
-                }
-                Kind::Bat => {
-                    if let Some((Toast::Battery { pct, charging, low }, _)) = &self.toast {
-                        let cy = iy + h / 2.0;
-                        let col: Rgb = if *low { [1.0, 0.35, 0.35] } else if *charging { [0.35, 0.9, 0.5] } else { txt };
-                        r.stroke_rrect(ix + 18.0, cy - 7.0, 28.0, 14.0, 4.0, col, a, 1.5);
-                        r.fill_rrect(ix + 47.5, cy - 3.0, 2.5, 6.0, 1.0, col, a);
-                        r.fill_rrect(ix + 20.5, cy - 4.5, 23.0 * (*pct as f32 / 100.0).clamp(0.04, 1.0), 9.0, 2.0, col, a);
-                        let label = if *low { format!("Battery low · {pct}%") } else if *charging { format!("Charging · {pct}%") } else { format!("On battery · {pct}%") };
-                        r.text(&label, &r.f_title, ix + 62.0, cy - 11.0, w - 74.0, 22.0, txt, a);
-                    }
-                }
-                Kind::Note => {
-                    if let Some((Toast::Notify { title, body }, _)) = &self.toast {
-                        r.fill_ellipse(ix + 28.0, iy + h / 2.0, 11.0, accent2, 0.30 * a);
-                        r.fill_ellipse(ix + 28.0, iy + h / 2.0, 6.5, accent, a);
-                        r.text(title, &r.f_title, ix + 52.0, iy + 14.0, w - 68.0, 20.0, txt, a);
-                        r.text(body, &r.f_sub, ix + 52.0, iy + 36.0, w - 68.0, 20.0, sub, a);
-                    }
-                }
-                Kind::Listen | Kind::Think => {
-                    let cy = iy + h / 2.0;
-                    let pulse = if matches!(kind, Kind::Listen) { 1.0 + 0.18 * (t * 5.0).sin() } else { 1.0 + 0.10 * (t * 3.0).sin() };
-                    r.fill_ellipse(ix + 32.0, cy, 17.0 * pulse, accent2, 0.28 * a);
-                    r.fill_ellipse(ix + 32.0, cy, 11.0 * pulse, accent, a);
-                    let label = match &self.cl {
-                        Cl::Listening(s) => s.clone(),
-                        _ => "Thinking".to_string(),
-                    };
-                    r.text(&label, &r.f_title, ix + 58.0, cy - 11.0, w - 100.0, 22.0, txt, a);
-                    if matches!(kind, Kind::Think) {
-                        for i in 0..3 {
-                            let ph = (t * 4.0 - i as f32 * 0.7).sin() * 0.5 + 0.5;
-                            r.fill_ellipse(ix + w - 52.0 + i as f32 * 12.0, cy + 2.0 - ph * 3.0, 2.8, accent, a * (0.4 + 0.6 * ph));
-                        }
-                    }
-                }
-                Kind::Reply => {
-                    let (text, err) = match &self.cl {
-                        Cl::Reply(s, _) => (s.as_str(), false),
-                        Cl::Error(s, _) => (s.as_str(), true),
-                        _ => ("", false),
-                    };
-                    let oc: Rgb = if err { [1.0, 0.5, 0.45] } else { accent };
-                    r.fill_ellipse(ix + 26.0, iy + 22.0, 8.0, oc, 0.30 * a);
-                    r.fill_ellipse(ix + 26.0, iy + 22.0, 4.5, oc, a);
-                    r.text(ai::NAME, &r.f_small, ix + 40.0, iy + 14.0, w - 60.0, 16.0, oc, a);
-                    r.text(text, &r.f_body, ix + 20.0, iy + 38.0, w - 40.0, h - 42.0, txt, a);
-                }
-            }
-            r.unclip();
         }
         r.end();
         let wpx = r.wpx;
         r.present(self.hwnd, self.mon.left + (self.mon.right - self.mon.left - wpx) / 2, self.mon.top);
     }
 
-    fn draw_media_compact(&self, ix: f32, iy: f32, w: f32, h: f32, accent: Rgb, accent2: Rgb, txt: Rgb, a: f32, t: f32) {
+    /// Draws one state's content at (0,0) with its final size (w, h). Opacity, scale and
+    /// clipping are applied when the layer is composited.
+    fn draw_content(&self, kind: Kind, w: f32, h: f32, accent: Rgb, accent2: Rgb, txt: Rgb, sub: Rgb, t: f32) {
+        let r = &self.r;
+        let oled = self.cfg.oled;
+        let notch = self.notch();
+        let cy = h / 2.0;
+        match kind {
+            Kind::Idle => {
+                if !oled && !notch {
+                    // A tiny "camera" lens + status dot, like the real thing.
+                    r.fill_ellipse(w - 18.0, cy, 5.0, [0.10, 0.10, 0.16], 1.0);
+                    r.fill_ellipse(w - 18.0, cy, 2.4, [0.16, 0.18, 0.32], 1.0);
+                    r.fill_ellipse(w - 19.0, cy - 1.2, 0.9, [0.55, 0.6, 0.9], 0.8);
+                }
+            }
+            Kind::MediaC => self.draw_media_compact(w, h, accent, accent2, txt, t),
+            Kind::MediaX => self.draw_media_expanded(w, h, accent, accent2, txt, sub, t),
+            Kind::Vol => {
+                if let Some((Toast::Volume { level, muted }, _)) = &self.toast {
+                    let lv = if *muted { 0.0 } else { level.clamp(0.0, 1.0) };
+                    let ch = if lv <= 0.001 { '\u{E74F}' } else if lv < 0.34 { '\u{E993}' } else if lv < 0.67 { '\u{E994}' } else { '\u{E995}' };
+                    r.glyph(ch, 12.0, cy - 14.0, 28.0, 28.0, 17.0, txt, 1.0);
+                    let (x0, x1) = (48.0, w - 52.0);
+                    r.fill_rrect(x0, cy - 3.5, x1 - x0, 7.0, 3.5, [1.0; 3], 0.16);
+                    if lv > 0.0 {
+                        r.fill_rrect(x0, cy - 3.5, ((x1 - x0) * lv).max(7.0), 7.0, 3.5, accent, 1.0);
+                    }
+                    r.text(&format!("{}", (lv * 100.0).round() as i32), &r.f_title, x1 + 12.0, cy - 10.5, 36.0, 21.0, txt, 0.9);
+                }
+            }
+            Kind::Bat => {
+                if let Some((Toast::Battery { pct, charging, low }, _)) = &self.toast {
+                    let col: Rgb = if *low { [1.0, 0.36, 0.36] } else if *charging { [0.30, 0.90, 0.48] } else { txt };
+                    let (bx, bw, bh) = (w - 54.0, 30.0, 14.0);
+                    r.stroke_rrect(bx, cy - bh / 2.0, bw, bh, 4.0, col, 0.55, 1.2);
+                    r.fill_rrect(bx + bw + 1.5, cy - 3.0, 2.5, 6.0, 1.2, col, 0.55);
+                    r.fill_rrect(bx + 2.0, cy - bh / 2.0 + 2.0, (bw - 4.0) * (*pct as f32 / 100.0).clamp(0.06, 1.0), bh - 4.0, 2.5, col, 1.0);
+                    if *charging {
+                        r.glyph('\u{E945}', 12.0, cy - 13.0, 26.0, 26.0, 15.0, col, 1.0);
+                    }
+                    let label = if *low { "Low battery".to_string() } else if *charging { "Charging".to_string() } else { "On battery".to_string() };
+                    r.text(&label, &r.f_title, 42.0, cy - 10.5, w - 150.0, 21.0, txt, 1.0);
+                    r.text(&format!("{pct}%"), &r.f_title, w - 104.0, cy - 10.5, 44.0, 21.0, col, 1.0);
+                }
+            }
+            Kind::Note => {
+                if let Some((Toast::Notify { title, body }, _)) = &self.toast {
+                    // App "icon": gradient disc with the sender's initial.
+                    let (icx, icy, ir) = (34.0, cy, 18.0);
+                    r.fill_ellipse(icx, icy, ir, accent2, 0.35);
+                    r.fill_ellipse(icx, icy, ir - 3.0, accent, 1.0);
+                    let init: String = title.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                    let f = &r.f_big;
+                    unsafe {
+                        let _ = f.SetTextAlignment(windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER);
+                    }
+                    r.text(&init, f, icx - ir, icy - 11.5, ir * 2.0, 24.0, [0.05; 3], 0.9);
+                    unsafe {
+                        let _ = f.SetTextAlignment(windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_LEADING);
+                    }
+                    r.text(title, &r.f_title, 64.0, cy - 21.0, w - 84.0, 21.0, txt, 1.0);
+                    r.text(body, &r.f_sub, 64.0, cy + 1.0, w - 84.0, 19.0, sub, 1.0);
+                }
+            }
+            Kind::Listen | Kind::Think => {
+                let listen = matches!(kind, Kind::Listen);
+                let (ox, oy) = (28.0, cy);
+                // Orb: breathing core + two expanding rings.
+                for k in 0..2 {
+                    let ph = ((t * if listen { 0.9 } else { 0.6 }) + k as f32 * 0.5).fract();
+                    r.stroke_rrect(ox - 10.0 - ph * 9.0, oy - 10.0 - ph * 9.0, 20.0 + ph * 18.0, 20.0 + ph * 18.0, 10.0 + ph * 9.0, accent2, (1.0 - ph) * 0.55, 1.4);
+                }
+                let breathe = 1.0 + 0.10 * (t * if listen { 4.2 } else { 2.4 }).sin();
+                r.fill_ellipse(ox, oy, 11.0 * breathe, accent2, 0.45);
+                r.fill_ellipse(ox, oy, 8.0 * breathe, accent, 1.0);
+                r.fill_ellipse(ox - 2.5, oy - 2.5, 2.6, [1.0; 3], 0.55);
+                let label = match &self.cl {
+                    Cl::Listening(s) => s.clone(),
+                    _ => "Thinking".to_string(),
+                };
+                r.text(&label, &r.f_title, 52.0, cy - 10.5, w - 112.0, 21.0, txt, 1.0);
+                if listen {
+                    // Little live waveform.
+                    for i in 0..5 {
+                        let f = i as f32;
+                        let a = (t * (5.0 + f * 1.3) + f * 1.9).sin() * 0.5 + 0.5;
+                        let b = (t * (2.1 + f * 0.7) + f).sin() * 0.5 + 0.5;
+                        let hh = 4.0 + 16.0 * (a * 0.7 + b * 0.3);
+                        r.fill_rrect(w - 50.0 + f * 7.0, cy - hh / 2.0, 3.4, hh, 1.7, if i % 2 == 0 { accent } else { accent2 }, 1.0);
+                    }
+                } else {
+                    for i in 0..3 {
+                        let ph = (t * 3.6 - i as f32 * 0.55).sin() * 0.5 + 0.5;
+                        r.fill_ellipse(w - 46.0 + i as f32 * 11.0, cy - ph * 3.5 + 1.5, 2.9, accent, 0.35 + 0.65 * ph);
+                    }
+                }
+            }
+            Kind::Reply => {
+                let (text, err) = match &self.cl {
+                    Cl::Reply(s, _) => (s.as_str(), false),
+                    Cl::Error(s, _) => (s.as_str(), true),
+                    _ => ("", false),
+                };
+                let oc: Rgb = if err { [1.0, 0.48, 0.44] } else { accent };
+                r.fill_ellipse(28.0, 26.0, 9.0, oc, 0.30);
+                r.fill_ellipse(28.0, 26.0, 5.5, oc, 1.0);
+                r.text(ai::NAME, &r.f_small, 44.0, 18.0, w - 70.0, 16.0, oc, 1.0);
+                r.text(text, &r.f_body, 22.0, 44.0, w - 44.0, h - 48.0, txt, 1.0);
+            }
+        }
+    }
+
+    fn draw_media_compact(&self, w: f32, h: f32, accent: Rgb, accent2: Rgb, txt: Rgb, t: f32) {
         let Some(m) = &self.media else { return };
         let r = &self.r;
-        let s = 26.0;
-        self.draw_art(m, ix + 8.0, iy + (h - s) / 2.0, s, 7.0, accent, accent2, a);
-        r.text(&m.title, &r.f_sub, ix + 42.0, iy + h / 2.0 - 9.5, w - 42.0 - 46.0, 19.0, txt, a);
-        // equaliser
-        let bx = ix + w - 34.0;
+        let s = 24.0;
+        self.draw_art(m, 8.0, (h - s) / 2.0, s, 7.0, accent, accent2, 1.0);
+        r.text(&m.title, &r.f_sub, 40.0, h / 2.0 - 9.5, w - 40.0 - 46.0, 19.0, txt, 0.95);
+        let bx = w - 34.0;
         for i in 0..4 {
-            let hgt = if m.playing { 4.0 + 12.0 * (((t * (3.1 + i as f32 * 0.9) + i as f32 * 1.7).sin() * 0.5 + 0.5) * (0.6 + 0.4 * (t * 1.3 + i as f32).sin().abs())) } else { 4.0 };
-            r.fill_rrect(bx + i as f32 * 6.0, iy + h / 2.0 - hgt / 2.0, 3.0, hgt, 1.5, if i % 2 == 0 { accent } else { accent2 }, a);
+            let f = i as f32;
+            let hgt = if m.playing {
+                let a = (t * (3.1 + f * 0.9) + f * 1.7).sin() * 0.5 + 0.5;
+                let b = (t * (1.3 + f * 0.37) + f * 2.3).sin() * 0.5 + 0.5;
+                4.0 + 13.0 * (a * 0.65 + b * 0.35)
+            } else {
+                3.5
+            };
+            r.fill_rrect(bx + f * 6.0, h / 2.0 - hgt / 2.0, 3.2, hgt, 1.6, if i % 2 == 0 { accent } else { accent2 }, 1.0);
         }
     }
 
@@ -571,48 +816,51 @@ impl App {
         }
     }
 
-    pub fn ctrl_rects(ix: f32, iy: f32, iw: f32, ih: f32) -> [(f32, f32, f32, f32); 3] {
-        let (x0, x1) = (ix + 100.0, ix + iw - 16.0);
-        let cx = (x0 + x1) / 2.0;
-        let cy = iy + ih - 24.0;
-        [(cx - 66.0, cy - 17.0, 36.0, 34.0), (cx - 18.0, cy - 17.0, 36.0, 34.0), (cx + 30.0, cy - 17.0, 36.0, 34.0)]
+    /// Transport buttons, in island-local coordinates for the expanded size (w, h).
+    pub fn ctrl_rects(w: f32, h: f32) -> [(f32, f32, f32, f32); 3] {
+        let cx = w / 2.0 + 44.0;
+        let cy = h - 26.0;
+        [(cx - 74.0, cy - 18.0, 40.0, 36.0), (cx - 20.0, cy - 20.0, 40.0, 40.0), (cx + 34.0, cy - 18.0, 40.0, 36.0)]
     }
 
-    fn draw_media_expanded(&self, ix: f32, iy: f32, w: f32, h: f32, accent: Rgb, accent2: Rgb, txt: Rgb, sub: Rgb, a: f32, t: f32) {
+    fn draw_media_expanded(&self, w: f32, h: f32, accent: Rgb, accent2: Rgb, txt: Rgb, sub: Rgb, t: f32) {
         let Some(m) = &self.media else { return };
         let r = &self.r;
-        self.draw_art(m, ix + 16.0, iy + 16.0, 72.0, 14.0, accent, accent2, a);
-        let tx = ix + 100.0;
-        let tw = w - 116.0;
-        r.text(&m.title, &r.f_title, tx, iy + 14.0, tw - 30.0, 21.0, txt, a);
+        self.draw_art(m, 18.0, 18.0, 70.0, 16.0, accent, accent2, 1.0);
+        let tx = 102.0;
+        let tw = w - tx - 18.0;
+        r.text(&m.title, &r.f_title, tx, 20.0, tw - 30.0, 21.0, txt, 1.0);
         let who = if m.artist.is_empty() { friendly_app(&m.app) } else { m.artist.clone() };
-        r.text(&who, &r.f_sub, tx, iy + 35.0, tw, 18.0, sub, a);
+        r.text(&who, &r.f_sub, tx, 42.0, tw - 30.0, 18.0, sub, 1.0);
         if m.playing {
             for i in 0..3 {
-                let hgt = 3.0 + 9.0 * ((t * (3.0 + i as f32) + i as f32 * 2.0).sin() * 0.5 + 0.5);
-                r.fill_rrect(ix + w - 30.0 + i as f32 * 5.0, iy + 25.0 - hgt, 2.5, hgt, 1.2, accent, a);
+                let f = i as f32;
+                let hgt = 3.0 + 10.0 * ((t * (3.0 + f) + f * 2.0).sin() * 0.5 + 0.5);
+                r.fill_rrect(w - 34.0 + f * 5.5, 34.0 - hgt, 2.8, hgt, 1.4, accent, 1.0);
             }
         }
         // progress
         let pos = if m.playing { m.pos + crate::clock::since(m.at).as_secs_f64() } else { m.pos };
         let pos = if m.dur > 0.0 { pos.min(m.dur) } else { pos };
-        let (px0, px1) = (tx, ix + w - 16.0);
-        r.fill_rrect(px0, iy + 62.0, px1 - px0, 4.0, 2.0, [1.0; 3], 0.16 * a);
+        let (px0, px1) = (tx, w - 18.0);
+        let py = 70.0;
+        r.fill_rrect(px0, py, px1 - px0, 4.0, 2.0, [1.0; 3], 0.16);
         if m.dur > 0.0 {
             let f = (pos / m.dur).clamp(0.0, 1.0) as f32;
-            r.fill_rrect(px0, iy + 62.0, ((px1 - px0) * f).max(4.0), 4.0, 2.0, accent, a);
-            r.text(&fmt_time(pos), &r.f_small, px0, iy + 68.0, 60.0, 14.0, sub, a);
-            r.text(&format!("-{}", fmt_time(m.dur - pos)), &r.f_small, px1 - 60.0, iy + 68.0, 60.0, 14.0, sub, a);
+            let fx = (px1 - px0) * f;
+            r.fill_rrect(px0, py, fx.max(4.0), 4.0, 2.0, accent, 1.0);
+            r.fill_ellipse(px0 + fx, py + 2.0, 4.5, [1.0; 3], 0.95);
+            r.text(&fmt_time(pos), &r.f_small, px0, py + 8.0, 60.0, 14.0, sub, 1.0);
+            r.text(&format!("-{}", fmt_time(m.dur - pos)), &r.f_small, px1 - 40.0, py + 8.0, 60.0, 14.0, sub, 1.0);
         }
-        // controls
-        let rc = Self::ctrl_rects(ix, iy, w, h);
+        let rc = Self::ctrl_rects(w, h);
         let glyphs = ['\u{E892}', if m.playing { '\u{E769}' } else { '\u{E768}' }, '\u{E893}'];
         for (i, (x, y, ww, hh)) in rc.iter().enumerate() {
             if i == 1 {
-                r.fill_ellipse(x + ww / 2.0, y + hh / 2.0, 16.0, [1.0; 3], 0.92 * a);
-                r.glyph(glyphs[i], *x, *y, *ww, *hh, 16.0, [0.04; 3], a);
+                r.fill_ellipse(x + ww / 2.0, y + hh / 2.0, 18.0, [1.0; 3], 0.95);
+                r.glyph(glyphs[i], *x, *y, *ww, *hh, 16.0, [0.04; 3], 1.0);
             } else {
-                r.glyph(glyphs[i], *x, *y, *ww, *hh, 16.0, txt, a);
+                r.glyph(glyphs[i], *x, *y, *ww, *hh, 17.0, txt, 0.95);
             }
         }
     }
@@ -627,8 +875,10 @@ impl App {
         let (ix, iy, w, h) = self.island_rect();
         match self.last_kind {
             Kind::MediaX => {
-                for (i, (rx, ry, rw, rh)) in Self::ctrl_rects(ix, iy, w, h).iter().enumerate() {
-                    if x >= *rx && x <= rx + rw && y >= *ry && y <= ry + rh {
+                // Buttons are laid out for the final size, centred in the live island.
+                let (lx, ly) = (x - (ix + w / 2.0 - self.cur_tw / 2.0), y - (iy + h / 2.0 - self.cur_th / 2.0));
+                for (i, (rx, ry, rw, rh)) in Self::ctrl_rects(self.cur_tw, self.cur_th).iter().enumerate() {
+                    if lx >= *rx && lx <= rx + rw && ly >= *ry && ly <= ry + rh {
                         let _ = self.media_tx.send(match i {
                             0 => MediaCmd::Prev,
                             1 => MediaCmd::PlayPause,

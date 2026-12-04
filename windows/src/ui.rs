@@ -1,33 +1,56 @@
 //! Software Direct2D renderer into a per-pixel-alpha layered window.
 //!
 //! Why not a GPU swapchain? A D3D11 device + DirectComposition costs tens of MB of driver
-//! working set. A software D2D render target into a ~0.5 MB DIB keeps the whole process
-//! tiny, and fully transparent pixels are automatically click-through for layered windows.
+//! working set, and loses the free per-pixel click-through of layered windows. Software D2D
+//! into a DIB is plenty fast for an island this size, *as long as each frame only touches
+//! what changed*: `begin` clips to a dirty rectangle and `present` uploads only that
+//! rectangle via `UpdateLayeredWindowIndirect`.
+//!
+//! Content (text, art, controls) is drawn into one of two offscreen layers, then composited
+//! into the island through a geometric mask with opacity, scale and an optional Gaussian
+//! blur. That's what makes state changes cross-fade like iOS instead of popping.
 use crate::config::Rgb;
-use windows::core::{w, PCWSTR};
+use std::cell::RefCell;
+use std::mem::ManuallyDrop;
+use windows::core::{w, Interface, PCWSTR};
+use windows::Foundation::Numerics::Matrix3x2;
+use windows::core::BOOL;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
+use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindowIndirect, UPDATELAYEREDWINDOWINFO, ULW_ALPHA};
+
+/// Size of each content layer in DIPs (the largest island state fits inside).
+pub const LAYER_W: f32 = 440.0;
+pub const LAYER_H: f32 = 244.0;
 
 pub struct Renderer {
     pub dw: IDWriteFactory,
     pub rt: ID2D1DCRenderTarget,
+    main: ID2D1RenderTarget,
+    cur: RefCell<ID2D1RenderTarget>,
     d2d: ID2D1Factory,
+    dc: Option<ID2D1DeviceContext>,
+    blur: Option<ID2D1Effect>,
+    layers: [ID2D1BitmapRenderTarget; 2],
+    mask: ID2D1Layer,
     mem: HDC,
     dib: HBITMAP,
     old: HGDIOBJ,
     bits: *mut u8,
     brush: ID2D1SolidColorBrush,
+    pub scale: f32,
     pub wpx: i32,
     pub hpx: i32,
+    dirty: RefCell<RECT>,
     pub f_title: IDWriteTextFormat,
     pub f_sub: IDWriteTextFormat,
     pub f_small: IDWriteTextFormat,
     pub f_body: IDWriteTextFormat,
+    pub f_big: IDWriteTextFormat,
     f_icon: IDWriteTextFormat,
     f_icon_l: IDWriteTextFormat,
 }
@@ -42,6 +65,20 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> D2D_RECT_F {
 
 fn pt(x: f32, y: f32) -> windows::Foundation::Numerics::Vector2 {
     windows::Foundation::Numerics::Vector2 { x, y }
+}
+
+const IDENTITY: Matrix3x2 = Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: 0.0, m32: 0.0 };
+
+fn has_family(dw: &IDWriteFactory, name: PCWSTR) -> bool {
+    unsafe {
+        let mut coll = None;
+        if dw.GetSystemFontCollection(&mut coll, false).is_err() {
+            return false;
+        }
+        let Some(coll) = coll else { return false };
+        let (mut idx, mut exists) = (0u32, BOOL(0));
+        coll.FindFamilyName(name, &mut idx, &mut exists).is_ok() && exists.as_bool()
+    }
 }
 
 impl Renderer {
@@ -76,60 +113,129 @@ impl Renderer {
                 minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
             };
             let rt = d2d.CreateDCRenderTarget(&props)?;
+            rt.BindDC(mem, &RECT { left: 0, top: 0, right: wpx, bottom: hpx })?;
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let main: ID2D1RenderTarget = rt.cast()?;
             let brush = rt.CreateSolidColorBrush(&col([1.0; 3], 1.0), None)?;
+
+            let mk_layer = || -> windows::core::Result<ID2D1BitmapRenderTarget> {
+                let l = rt.CreateCompatibleRenderTarget(Some(&D2D_SIZE_F { width: LAYER_W, height: LAYER_H }), None, None, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE)?;
+                l.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                Ok(l)
+            };
+            let layers = [mk_layer()?, mk_layer()?];
+            let mask = rt.CreateLayer(None)?;
+
+            // Gaussian blur for content transitions (D2D 1.1). Optional: older systems just fade.
+            let dc: Option<ID2D1DeviceContext> = rt.cast().ok();
+            let blur = dc.as_ref().and_then(|dc| {
+                let e = dc.CreateEffect(&CLSID_D2D1GaussianBlur).ok()?;
+                let opt = D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED.0 as u32;
+                let _ = e.SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &opt.to_le_bytes());
+                Some(e)
+            });
+
+            let display = if has_family(&dw, w!("Segoe UI Variable Display")) { w!("Segoe UI Variable Display") } else { w!("Segoe UI") };
+            let textf = if has_family(&dw, w!("Segoe UI Variable Text")) { w!("Segoe UI Variable Text") } else { w!("Segoe UI") };
+            let icons = if has_family(&dw, w!("Segoe Fluent Icons")) { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") };
 
             let fmt = |name: PCWSTR, size: f32, weight: DWRITE_FONT_WEIGHT| -> windows::core::Result<IDWriteTextFormat> {
                 let f = dw.CreateTextFormat(name, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
                 f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
                 Ok(f)
             };
-            let f_title = fmt(w!("Segoe UI"), 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-            let f_sub = fmt(w!("Segoe UI"), 12.5, DWRITE_FONT_WEIGHT_NORMAL)?;
-            let f_small = fmt(w!("Segoe UI"), 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
-            let f_body = fmt(w!("Segoe UI"), 13.5, DWRITE_FONT_WEIGHT_NORMAL)?;
+            let f_title = fmt(display, 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+            let f_sub = fmt(textf, 12.5, DWRITE_FONT_WEIGHT_NORMAL)?;
+            let f_small = fmt(textf, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
+            let f_body = fmt(textf, 13.5, DWRITE_FONT_WEIGHT_NORMAL)?;
+            let f_big = fmt(display, 17.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
             f_body.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
-            let f_icon = fmt(w!("Segoe MDL2 Assets"), 16.0, DWRITE_FONT_WEIGHT_NORMAL)?;
-            let f_icon_l = fmt(w!("Segoe MDL2 Assets"), 22.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+            f_body.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_PROPORTIONAL, 1.12, 0.85)?;
+            let f_icon = fmt(icons, 16.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+            let f_icon_l = fmt(icons, 22.0, DWRITE_FONT_WEIGHT_NORMAL)?;
             for f in [&f_icon, &f_icon_l] {
                 f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                 f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
             }
-            for f in [&f_title, &f_sub, &f_small] {
+            for f in [&f_title, &f_sub, &f_small, &f_big] {
                 let sign = dw.CreateEllipsisTrimmingSign(f)?;
                 let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
                 f.SetTrimming(&t, Some(&sign))?;
             }
 
-            Ok(Renderer { dw, rt, d2d, mem, dib, old, bits: bits as *mut u8, brush, wpx, hpx, f_title, f_sub, f_small, f_body, f_icon, f_icon_l })
+            Ok(Renderer {
+                dw, rt, cur: RefCell::new(main.clone()), main, d2d, dc, blur, layers, mask, mem, dib, old,
+                bits: bits as *mut u8, brush, scale, wpx, hpx,
+                dirty: RefCell::new(RECT { left: 0, top: 0, right: wpx, bottom: hpx }),
+                f_title, f_sub, f_small, f_body, f_big, f_icon, f_icon_l,
+            })
         }
     }
 
-    pub fn begin(&self) {
+    #[inline]
+    fn t(&self) -> ID2D1RenderTarget {
+        self.cur.borrow().clone()
+    }
+
+    pub fn has_blur(&self) -> bool {
+        self.blur.is_some()
+    }
+
+    /// Start a frame. Only `dirty` (pixels, clamped to the window) is cleared and later uploaded;
+    /// everything outside it is left exactly as it was.
+    pub fn begin(&self, dirty: RECT) {
+        let d = RECT {
+            left: dirty.left.clamp(0, self.wpx),
+            top: dirty.top.clamp(0, self.hpx),
+            right: dirty.right.clamp(0, self.wpx),
+            bottom: dirty.bottom.clamp(0, self.hpx),
+        };
+        *self.dirty.borrow_mut() = d;
         unsafe {
-            let r = RECT { left: 0, top: 0, right: self.wpx, bottom: self.hpx };
-            let _ = self.rt.BindDC(self.mem, &r);
             self.rt.BeginDraw();
+            let s = self.scale;
+            let r = D2D_RECT_F { left: d.left as f32 / s, top: d.top as f32 / s, right: d.right as f32 / s, bottom: d.bottom as f32 / s };
+            self.rt.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED);
             self.rt.Clear(Some(&col([0.0; 3], 0.0)));
         }
     }
 
     pub fn end(&self) {
         unsafe {
+            self.rt.PopAxisAlignedClip();
             let _ = self.rt.EndDraw(None, None);
         }
     }
 
-    /// Push the DIB to the layered window at screen position (x, y) in pixels.
+    /// Upload the dirty part of the DIB to the layered window at screen position (x, y).
     pub fn present(&self, hwnd: HWND, x: i32, y: i32) {
+        let d = *self.dirty.borrow();
+        if d.right <= d.left || d.bottom <= d.top {
+            return;
+        }
         unsafe {
             let pos = POINT { x, y };
             let size = SIZE { cx: self.wpx, cy: self.hpx };
             let src = POINT { x: 0, y: 0 };
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-            let screen = GetDC(None);
-            let _ = UpdateLayeredWindow(hwnd, Some(screen), Some(&pos), Some(&size), Some(self.mem), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
-            ReleaseDC(None, screen);
+            let info = UPDATELAYEREDWINDOWINFO {
+                cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                hdcDst: HDC::default(),
+                pptDst: &pos,
+                psize: &size,
+                hdcSrc: self.mem,
+                pptSrc: &src,
+                crKey: COLORREF(0),
+                pblend: &blend,
+                dwFlags: ULW_ALPHA,
+                prcDirty: &d,
+            };
+            if !UpdateLayeredWindowIndirect(hwnd, &info).as_bool() {
+                // Some drivers reject partial updates: fall back to a full upload.
+                let full = RECT { left: 0, top: 0, right: self.wpx, bottom: self.hpx };
+                let info = UPDATELAYEREDWINDOWINFO { prcDirty: &full, ..info };
+                let _ = UpdateLayeredWindowIndirect(hwnd, &info);
+            }
         }
     }
 
@@ -141,6 +247,67 @@ impl Renderer {
         }
     }
 
+    // ---------- content layers ----------
+    pub fn begin_layer(&self, i: usize) {
+        let l = &self.layers[i & 1];
+        unsafe {
+            l.BeginDraw();
+            l.Clear(Some(&col([0.0; 3], 0.0)));
+        }
+        if let Ok(t) = l.cast::<ID2D1RenderTarget>() {
+            *self.cur.borrow_mut() = t;
+        }
+    }
+
+    pub fn end_layer(&self, i: usize) {
+        unsafe {
+            let _ = self.layers[i & 1].EndDraw(None, None);
+        }
+        *self.cur.borrow_mut() = self.main.clone();
+    }
+
+    /// Composite content layer `i` into the island: top-left at (x, y), uniform `scale`,
+    /// clipped to `mask`, with `opacity` and Gaussian `blur` (DIPs).
+    pub fn composite(&self, i: usize, mask: &ID2D1PathGeometry, x: f32, y: f32, scale: f32, opacity: f32, blur: f32) {
+        if opacity <= 0.004 {
+            return;
+        }
+        unsafe {
+            let Ok(bmp) = self.layers[i & 1].GetBitmap() else { return };
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+                geometricMask: ManuallyDrop::new(mask.cast::<ID2D1Geometry>().ok()),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: IDENTITY,
+                opacity: opacity.min(1.0),
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+            };
+            self.rt.PushLayer(&params, &self.mask);
+            let m = Matrix3x2 { m11: scale, m12: 0.0, m21: 0.0, m22: scale, m31: x, m32: y };
+            match (&self.dc, &self.blur) {
+                (Some(dc), Some(fx)) if blur > 0.35 => {
+                    fx.SetInput(0, &bmp, true);
+                    let _ = fx.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &blur.to_le_bytes());
+                    if let Ok(img) = fx.GetOutput() {
+                        dc.SetTransform(&m);
+                        dc.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                        dc.SetTransform(&IDENTITY);
+                    }
+                    fx.SetInput(0, None, true);
+                }
+                _ => {
+                    let dst = rect(x, y, LAYER_W * scale, LAYER_H * scale);
+                    self.rt.DrawBitmap(&bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                }
+            }
+            self.rt.PopLayer();
+            let mut p = params;
+            ManuallyDrop::drop(&mut p.geometricMask);
+        }
+    }
+
+    // ---------- primitives (draw into the current target: main or a layer) ----------
     fn b(&self, c: Rgb, a: f32) -> &ID2D1SolidColorBrush {
         unsafe { self.brush.SetColor(&col(c, a)) };
         &self.brush
@@ -148,39 +315,31 @@ impl Renderer {
 
     pub fn fill_rrect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgb, a: f32) {
         let rr = D2D1_ROUNDED_RECT { rect: rect(x, y, w, h), radiusX: r, radiusY: r };
-        unsafe { self.rt.FillRoundedRectangle(&rr, self.b(c, a)) };
+        unsafe { self.t().FillRoundedRectangle(&rr, self.b(c, a)) };
     }
 
     pub fn fill_ellipse(&self, cx: f32, cy: f32, r: f32, c: Rgb, a: f32) {
         let e = D2D1_ELLIPSE { point: pt(cx, cy), radiusX: r, radiusY: r };
-        unsafe { self.rt.FillEllipse(&e, self.b(c, a)) };
+        unsafe { self.t().FillEllipse(&e, self.b(c, a)) };
     }
 
     pub fn stroke_rrect(&self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgb, a: f32, sw: f32) {
         let rr = D2D1_ROUNDED_RECT { rect: rect(x, y, w, h), radiusX: r, radiusY: r };
-        unsafe { self.rt.DrawRoundedRectangle(&rr, self.b(c, a), sw, None) };
+        unsafe { self.t().DrawRoundedRectangle(&rr, self.b(c, a), sw, None) };
     }
 
     pub fn text(&self, s: &str, f: &IDWriteTextFormat, x: f32, y: f32, w: f32, h: f32, c: Rgb, a: f32) {
         let wide: Vec<u16> = s.encode_utf16().collect();
         unsafe {
-            self.rt.DrawText(&wide, f, &rect(x, y, w, h), self.b(c, a), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            self.t().DrawText(&wide, f, &rect(x, y, w, h), self.b(c, a), D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
 
-    /// Icon glyph from Segoe MDL2 Assets, centred in the given box.
+    /// Icon glyph (Segoe Fluent Icons / MDL2 Assets), centred in the given box.
     pub fn glyph(&self, ch: char, x: f32, y: f32, w: f32, h: f32, size: f32, c: Rgb, a: f32) {
         let s = ch.to_string();
         let f = if size > 19.0 { &self.f_icon_l } else { &self.f_icon };
         self.text(&s, f, x, y, w, h, c, a);
-    }
-
-    pub fn clip(&self, x: f32, y: f32, w: f32, h: f32) {
-        unsafe { self.rt.PushAxisAlignedClip(&rect(x, y, w, h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-    }
-
-    pub fn unclip(&self) {
-        unsafe { self.rt.PopAxisAlignedClip() };
     }
 
     /// Wrapped text height in DIPs for a given width (used to size the reply card).
@@ -191,6 +350,21 @@ impl Renderer {
             let mut m = DWRITE_TEXT_METRICS::default();
             let _ = l.GetMetrics(&mut m);
             m.height
+        }
+    }
+
+    /// Soft drop shadow: a stack of increasingly large, increasingly faint rounded rects.
+    /// Cheap (no blur pass) and smooth enough at this size.
+    pub fn soft_shadow(&self, x: f32, y: f32, w: f32, h: f32, r: f32, strength: f32) {
+        if strength <= 0.0 {
+            return;
+        }
+        const N: usize = 8;
+        for i in 0..N {
+            let f = (N - i) as f32; // 8 .. 1
+            let grow = f * 1.6;
+            let a = strength * 0.026 * (1.0 - (f - 1.0) / N as f32).powf(1.4) + strength * 0.006;
+            self.fill_rrect(x - grow, y - grow * 0.35 + 2.5, w + grow * 2.0, h + grow * 1.55, r + grow, [0.0; 3], a);
         }
     }
 
@@ -239,38 +413,55 @@ impl Renderer {
         }
     }
 
-    pub fn fill_shape(&self, g: &ID2D1PathGeometry, top: Rgb, bot: Rgb, y0: f32, y1: f32, a: f32) -> windows::core::Result<()> {
+    fn vgrad(&self, stops: &[(f32, Rgb, f32)], y0: f32, y1: f32) -> Option<ID2D1LinearGradientBrush> {
         unsafe {
-            if top == bot {
-                self.rt.FillGeometry(g, self.b(top, a), None);
-                return Ok(());
-            }
-            let stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: col(top, a) },
-                D2D1_GRADIENT_STOP { position: 1.0, color: col(bot, a) },
-            ];
-            let coll = self.rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            let st: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|(p, c, a)| D2D1_GRADIENT_STOP { position: *p, color: col(*c, *a) }).collect();
+            let t = self.t();
+            let coll = t.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
             let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(0.0, y0), endPoint: pt(0.0, y1) };
-            let lb = self.rt.CreateLinearGradientBrush(&props, None, &coll)?;
-            self.rt.FillGeometry(g, &lb, None);
-            Ok(())
+            t.CreateLinearGradientBrush(&props, None, &coll).ok()
         }
     }
 
-    pub fn stroke_shape(&self, g: &ID2D1PathGeometry, c: Rgb, a: f32, sw: f32) {
-        unsafe { self.rt.DrawGeometry(g, self.b(c, a), sw, None) };
+    pub fn fill_shape(&self, g: &ID2D1PathGeometry, top: Rgb, bot: Rgb, y0: f32, y1: f32, a: f32) {
+        unsafe {
+            if top == bot {
+                self.t().FillGeometry(g, self.b(top, a), None);
+            } else if let Some(lb) = self.vgrad(&[(0.0, top, a), (1.0, bot, a)], y0, y1) {
+                self.t().FillGeometry(g, &lb, None);
+            }
+        }
+    }
+
+    /// Fill with an arbitrary vertical gradient (used for glass sheen).
+    pub fn fill_shape_grad(&self, g: &ID2D1PathGeometry, stops: &[(f32, Rgb, f32)], y0: f32, y1: f32) {
+        unsafe {
+            if let Some(lb) = self.vgrad(stops, y0, y1) {
+                self.t().FillGeometry(g, &lb, None);
+            }
+        }
+    }
+
+    /// Rim light: brighter at the top edge, fading towards the bottom.
+    pub fn stroke_shape_grad(&self, g: &ID2D1PathGeometry, stops: &[(f32, Rgb, f32)], y0: f32, y1: f32, sw: f32) {
+        unsafe {
+            if let Some(lb) = self.vgrad(stops, y0, y1) {
+                self.t().DrawGeometry(g, &lb, sw, None);
+            }
+        }
     }
 
     /// Draw a bitmap into a rounded square (album art / video thumbnail).
     pub fn art(&self, bmp: &ID2D1Bitmap, x: f32, y: f32, size: f32, r: f32, a: f32) {
         unsafe {
+            let t = self.t();
             let sz = bmp.GetSize();
-            let Ok(bb) = self.rt.CreateBitmapBrush(bmp, None, None) else { return };
-            let m = windows::Foundation::Numerics::Matrix3x2 { m11: size / sz.width, m12: 0.0, m21: 0.0, m22: size / sz.height, m31: x, m32: y };
+            let Ok(bb) = t.CreateBitmapBrush(bmp, None, None) else { return };
+            let m = Matrix3x2 { m11: size / sz.width, m12: 0.0, m21: 0.0, m22: size / sz.height, m31: x, m32: y };
             bb.SetTransform(&m);
             bb.SetOpacity(a);
             let rr = D2D1_ROUNDED_RECT { rect: rect(x, y, size, size), radiusX: r, radiusY: r };
-            self.rt.FillRoundedRectangle(&rr, &bb);
+            t.FillRoundedRectangle(&rr, &bb);
         }
     }
 
@@ -295,4 +486,3 @@ impl Drop for Renderer {
         }
     }
 }
-

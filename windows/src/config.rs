@@ -28,6 +28,13 @@ pub struct Config {
     pub model: String,
     pub api_key: String,
     pub scale: f32,
+    /// "solid" or "glass" (frosted, blurred backdrop).
+    pub material: String,
+    /// No overshoot, no blur, shorter fades.
+    pub reduce_motion: bool,
+    /// Frame cap for continuously animating content (equaliser etc.). 0 = display refresh rate.
+    /// Shape transitions always run at the full refresh rate.
+    pub live_fps: u32,
 }
 
 impl Default for Config {
@@ -46,6 +53,9 @@ impl Default for Config {
             model: "claude-opus-5-5".into(),
             api_key: String::new(),
             scale: 1.0,
+            material: "solid".into(),
+            reduce_motion: false,
+            live_fps: 0,
         }
     }
 }
