@@ -77,7 +77,7 @@ jobs:
             Start-Process -FilePath $exe
             Start-Sleep -Seconds 4
             Shot "$mat-idle"
-            Start-Process -FilePath $exe -ArgumentList '--notify', 'Hello', 'Live notification test' -Wait
+            Start-Process -FilePath $exe -ArgumentList '--notify', 'Alex', '"Are we still on for tonight?"' -Wait
             Start-Sleep -Milliseconds 900
             Shot "$mat-notify"
             Get-Process dynamic-island -ErrorAction SilentlyContinue | Stop-Process

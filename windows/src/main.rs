@@ -350,7 +350,7 @@ unsafe fn show_menu(a: &mut App) {
     let _ = AppendMenuW(menu, MF_POPUP, theme.0 as usize, PCWSTR(ap.as_ptr()));
     let mat = CreatePopupMenu().unwrap_or_default();
     add(mat, ID_MAT_SOLID, "Solid", a.cfg.material != "glass");
-    add(mat, ID_MAT_GLASS, "Glass (frosted, blurred backdrop)", a.cfg.material == "glass");
+    add(mat, ID_MAT_GLASS, "Glass (translucent)", a.cfg.material == "glass");
     let ap = wide("Material");
     let _ = AppendMenuW(menu, MF_POPUP, mat.0 as usize, PCWSTR(ap.as_ptr()));
     add(menu, ID_OLED, "OLED mode (true black, burn-in shift)", a.cfg.oled);

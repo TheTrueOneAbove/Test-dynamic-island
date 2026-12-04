@@ -138,7 +138,6 @@ pub struct App {
     slow_n: u32,
     last_kind: Kind,
     prev_box: RECT,
-    region: Option<(i32, i32, i32, i32, i32)>,
     pub from_voice: bool,
     pub icon: HICON,
 }
@@ -189,10 +188,9 @@ impl App {
             prompt: HWND::default(), edit: HWND::default(),
             animating: true, dirty: true, last: now, last_frame: now, rest: true, t0: now,
             suppressed: false, ac_prev: None, low_sent: false, shift: (0.0, 0.0), slow_n: 0,
-            last_kind: Kind::Idle, prev_box: full, region: None, from_voice: false, icon,
+            last_kind: Kind::Idle, prev_box: full, from_voice: false, icon,
         };
         a.retarget();
-        a.apply_material();
         Some(a)
     }
 
@@ -366,31 +364,16 @@ impl App {
     pub fn restyle(&mut self) {
         self.theme = theme_for(&self.cfg);
         self.retarget();
-        self.apply_material();
         self.prev_box = RECT { left: 0, top: 0, right: self.r.wpx, bottom: self.r.hpx };
     }
 
     pub fn apply_cfg(&mut self) {
         self.theme = theme_for(&self.cfg);
         self.retarget();
-        self.apply_material();
         self.prev_box = RECT { left: 0, top: 0, right: self.r.wpx, bottom: self.r.hpx };
         self.dirty = true;
         let _ = self.voice_tx.send(if self.cfg.voice { VoiceCmd::Enable } else { VoiceCmd::Disable });
         self.cfg.save();
-    }
-
-    /// Glass: ask DWM for a blurred backdrop behind the window, clipped (via the window
-    /// region) to the island's silhouette. Solid: no backdrop, no region.
-    fn apply_material(&mut self) {
-        let on = self.glass();
-        sys::set_backdrop_blur(self.hwnd, on);
-        if !on && self.region.is_some() {
-            self.region = None;
-            unsafe {
-                let _ = SetWindowRgn(self.hwnd, None, true);
-            }
-        }
     }
 
     pub fn rebuild_display(&mut self) {
@@ -403,7 +386,6 @@ impl App {
                 m.art = None;
             }
             self.prev_box = RECT { left: 0, top: 0, right: self.r.wpx, bottom: self.r.hpx };
-            self.region = None;
             self.animating = true;
         }
     }
@@ -583,34 +565,6 @@ impl App {
         let dirty = union(self.prev_box, cur_box);
         self.prev_box = cur_box;
 
-        // Glass: keep the window region (and thus DWM's blurred backdrop) on the silhouette.
-        if glass {
-            let reg = if visible {
-                let rp = ((rad + 1.0) * sc * 2.0).round() as i32;
-                let x0 = ((ix - 0.5) * sc).floor() as i32;
-                let y0 = ((iy - 0.5) * sc).floor() as i32;
-                (x0, y0, ((ix + w + 0.5) * sc).ceil() as i32, ((iy + h + 0.5) * sc).ceil() as i32, rp)
-            } else {
-                (0, 0, 1, 1, 0)
-            };
-            if self.region != Some(reg) {
-                self.region = Some(reg);
-                unsafe {
-                    let rg = if notch && visible {
-                        // Square top, round bottom.
-                        let a = CreateRectRgn(reg.0, reg.1, reg.2, reg.1 + (reg.3 - reg.1) / 2);
-                        let b = CreateRoundRectRgn(reg.0, reg.1, reg.2 + 1, reg.3 + 1, reg.4, reg.4);
-                        let _ = CombineRgn(Some(a), Some(a), Some(b), RGN_OR);
-                        let _ = DeleteObject(b.into());
-                        a
-                    } else {
-                        CreateRoundRectRgn(reg.0, reg.1, reg.2 + 1, reg.3 + 1, reg.4, reg.4)
-                    };
-                    let _ = SetWindowRgn(self.hwnd, Some(rg), false);
-                }
-            }
-        }
-
         let th = self.theme;
         let art_accent = if self.cfg.dynamic_accent && !oled { self.media.as_ref().and_then(|m| m.accent) } else { None };
         let accent = art_accent.unwrap_or(th.accent);
@@ -639,9 +593,9 @@ impl App {
                 if oled {
                     r.fill_shape(&g, [0.0; 3], [0.0; 3], iy, iy + h, 1.0);
                 } else if glass {
-                    // Tinted glass over DWM's blurred backdrop: a translucent body, a soft sheen
+                    // Glass: a translucent tinted body (the desktop shows through), a soft sheen
                     // across the top third, and a bright rim light that fades downwards.
-                    r.fill_shape_grad(&g, &[(0.0, th.bg_top, 0.50), (1.0, th.bg_bot, 0.68)], iy, iy + h);
+                    r.fill_shape_grad(&g, &[(0.0, th.bg_top, 0.58), (1.0, th.bg_bot, 0.74)], iy, iy + h);
                     r.fill_shape_grad(&g, &[(0.0, [1.0; 3], 0.16), (0.38, [1.0; 3], 0.04), (0.6, [1.0; 3], 0.0)], iy, iy + h);
                     r.stroke_shape_grad(&g, &[(0.0, [1.0; 3], 0.55), (0.5, [1.0; 3], 0.14), (1.0, [1.0; 3], 0.28)], iy, iy + h, 1.2);
                 } else {
