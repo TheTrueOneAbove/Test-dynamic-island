@@ -116,6 +116,8 @@ pub struct App {
     cin: Spring,
     /// 0 = idle (plain black pill), 1 = something is happening (theme colours).
     act: Spring,
+    /// Whole-island opacity: 0 while hidden ("hide until something happens").
+    vis: Spring,
     cout: Spring,
     in_delay: f32,
     layer: usize,
@@ -189,8 +191,8 @@ impl App {
         let full = RECT { left: 0, top: 0, right: r.wpx, bottom: r.hpx };
         let mut a = App {
             cfg, theme, hwnd, r, scale, mon,
-            w: Spring::new(0.0), h: Spring::new(0.0), rad: Spring::new(16.0), press: Spring::with(1.0, anim::PRESS),
-            cin: Spring::with(0.0, anim::CONTENT), act: Spring::with(0.0, anim::Preset::new(0.45, 1.0)), cout: Spring::with(0.0, anim::Preset::new(0.20, 1.0)),
+            w: Spring::new(34.0), h: Spring::new(34.0), rad: Spring::new(17.0), press: Spring::with(1.0, anim::PRESS),
+            cin: Spring::with(0.0, anim::CONTENT), act: Spring::with(0.0, anim::Preset::new(0.45, 1.0)), vis: Spring::with(0.0, anim::Preset::new(0.32, 1.0)), cout: Spring::with(0.0, anim::Preset::new(0.20, 1.0)),
             in_delay: 0.0, layer: 0, out: None, cur_tw: 0.0, cur_th: 0.0,
             hover: false, toast: None, cl: Cl::Off, cl_until: None, media: None,
             media_tx, voice_tx, history: Vec::new(), tts: Tts::new(), vol: None,
@@ -246,7 +248,7 @@ impl App {
         let notch = self.notch();
         match k {
             Kind::Idle => {
-                if !self.cfg.idle_visible { (0.0, 0.0, 0.0) } else if notch { (184.0, 32.0, 14.0) } else { (124.0, 32.0, 16.0) }
+                if !self.cfg.idle_visible { (34.0, 34.0, 17.0) } else if notch { (184.0, 32.0, 14.0) } else { (124.0, 32.0, 16.0) }
             }
             Kind::MediaC => (if notch { 284.0 } else { 268.0 }, 36.0, 18.0),
             Kind::MediaX => (408.0, 134.0, if notch { 30.0 } else { 36.0 }),
@@ -278,7 +280,7 @@ impl App {
             return Some(self.cfg.live_fps);
         }
         // Liquid glass keeps re-sampling the background so it never looks stale.
-        if self.liquid() && self.w.x >= 1.0 && self.h.x >= 1.0 {
+        if self.liquid() && self.vis.x > 0.004 {
             return Some(self.cfg.glass_fps.clamp(5, 240));
         }
         None
@@ -312,6 +314,7 @@ impl App {
             self.rad.set_with(tr, p);
         }
         self.act.set(if k == Kind::Idle { 0.0 } else { 1.0 });
+        self.vis.set(if k == Kind::Idle && !self.cfg.idle_visible { 0.0 } else { 1.0 });
         if k != self.last_kind || (tw, th) != (self.cur_tw, self.cur_th) {
             if k != self.last_kind {
                 // Freeze what's on screen now into the outgoing layer and fade it away.
@@ -542,7 +545,7 @@ impl App {
         } else if self.cin.target != 1.0 {
             self.cin.set(1.0);
         }
-        for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.cout, &mut self.act] {
+        for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.cout, &mut self.act, &mut self.vis] {
             s.step(dt);
         }
         if self.out.is_some() && self.cout.x <= 0.01 && self.cout.v.abs() < 0.05 {
@@ -558,11 +561,12 @@ impl App {
             && self.press.settled_eps(0.002)
             && self.cin.settled_eps(0.003)
             && self.act.settled_eps(0.003)
+            && self.vis.settled_eps(0.003)
             && self.cin.target == 1.0
             && self.in_delay <= 0.0
             && self.out.is_none();
         if done {
-            for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.act] {
+            for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.act, &mut self.vis] {
                 s.finish();
             }
             if !self.live() {
@@ -592,7 +596,8 @@ impl App {
         let ix = (WIN_W - w) / 2.0 + self.shift.0;
         let iy = self.top() + self.shift.1;
         let rad = self.rad.x.max(0.0).min(h / 2.0).min(w / 2.0);
-        let visible = w >= 1.0 && h >= 1.0;
+        let vis = self.vis.x.clamp(0.0, 1.0);
+        let visible = w >= 1.0 && h >= 1.0 && vis > 0.004;
 
         // Dirty rect = this frame's island (+ shadow) ∪ last frame's.
         let cur_box = if visible {
@@ -639,6 +644,10 @@ impl App {
         let r = &self.r;
         r.begin(dirty);
         if visible {
+            let faded = vis < 0.999;
+            if faded {
+                r.push_opacity(vis * vis);
+            }
             if let Ok(g) = r.shape(ix, iy, w, h, rad, if notch { 12.0 } else { 0.0 }) {
                 if !notch && !oled && !glass && !liquid {
                     r.soft_shadow(ix, iy, w, h, rad, 1.0);
@@ -680,6 +689,9 @@ impl App {
                     let fade = anim::smooth(0.0, 0.85, a);
                     r.composite(self.layer, &g, cx - tw * s / 2.0, iy + (h - tht * s) / 2.0, s, fade, (1.0 - a) * blur_k);
                 }
+            }
+            if faded {
+                r.pop_opacity();
             }
         }
         r.end();

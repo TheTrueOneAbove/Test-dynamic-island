@@ -355,6 +355,26 @@ impl Renderer {
         }
     }
 
+    /// Everything drawn until `pop_opacity` is faded as one group.
+    pub fn push_opacity(&self, a: f32) {
+        unsafe {
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+                geometricMask: ManuallyDrop::new(None),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: IDENTITY,
+                opacity: a.clamp(0.0, 1.0),
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+            };
+            self.rt.PushLayer(&params, None);
+        }
+    }
+
+    pub fn pop_opacity(&self) {
+        unsafe { self.rt.PopLayer() };
+    }
+
     // ---------- liquid glass ----------
     pub fn can_glass(&self) -> bool {
         self.backdrop.is_some() && self.sat.is_some()
