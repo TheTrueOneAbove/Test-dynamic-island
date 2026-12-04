@@ -52,12 +52,22 @@ jobs:
         run: |
           Add-Type -AssemblyName System.Drawing, System.Windows.Forms
           $exe = (Resolve-Path target/release/dynamic-island.exe).Path
-          $op = [System.Drawing.CopyPixelOperation]([int][System.Drawing.CopyPixelOperation]::SourceCopy -bor [int][System.Drawing.CopyPixelOperation]::CaptureBlt)
+          Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
+          using System; using System.Drawing; using System.Runtime.InteropServices;
+          public static class Grab {
+            [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
+            [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
+            [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, int op);
+            public static Bitmap Top(int w, int h) {
+              var bmp = new Bitmap(w, h); var g = Graphics.FromImage(bmp); var dst = g.GetHdc(); var src = GetDC(IntPtr.Zero);
+              BitBlt(dst, 0, 0, w, h, src, 0, 0, 0x00CC0020 | 0x40000000); // SRCCOPY | CAPTUREBLT
+              ReleaseDC(IntPtr.Zero, src); g.ReleaseHdc(dst); g.Dispose(); return bmp;
+            }
+          }
+          "@
           function Shot($name) {
             $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            $bmp = New-Object System.Drawing.Bitmap $b.Width, 320
-            $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CopyFromScreen($b.X, $b.Y, 0, 0, $bmp.Size, $op)
+            $bmp = [Grab]::Top($b.Width, 320)
             $bmp.Save("../capture/desktop_$name.png")
           }
           foreach ($mat in @('solid', 'glass')) {
