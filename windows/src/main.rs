@@ -453,13 +453,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             SetTimer(Some(hwnd), T_HOVER, 350, None);
         }
         WM_LBUTTONDOWN => {
-            let _ = SetCapture(hwnd);
-            a.press(true);
+            let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
+            a.press(true, x, y);
         }
         WM_LBUTTONUP => {
-            let _ = ReleaseCapture();
-            a.press(false);
             let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
+            a.press(false, x, y);
             a.click(x, y);
         }
         WM_RBUTTONUP => show_menu(a),
@@ -478,6 +477,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let _ = KillTimer(Some(hwnd), T_HOVER);
                 a.set_hover(false);
             }
+            T_MEDIA_GONE => a.media_gone(),
             T_EXPIRE => {
                 let _ = KillTimer(Some(hwnd), T_EXPIRE);
                 a.expire();
