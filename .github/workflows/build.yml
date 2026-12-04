@@ -159,6 +159,7 @@ jobs:
           }
           Copy-Item ../capture/desktop_*.png ../sheets/ -ErrorAction SilentlyContinue
           Copy-Item ../capture/metrics.txt ../sheets/ -ErrorAction SilentlyContinue
+          Copy-Item ../capture/press.txt ../sheets/ -ErrorAction SilentlyContinue
           cd ../sheets
           git init -q; git config user.name ci; git config user.email ci@localhost
           git checkout -q -b ci-capture; git add -A; git commit -qm "capture ${{ github.sha }}"

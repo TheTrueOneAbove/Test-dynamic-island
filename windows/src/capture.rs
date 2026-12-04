@@ -138,6 +138,30 @@ pub fn run(a: &mut App, dir: &str) {
     shoot(a, "media", 40);
     a.set_hover(true);
     shoot(a, "expand", 44);
+    // Press and release play/pause: the island must not move or bounce, only the button reacts.
+    {
+        let (ix, iy, w, h) = a.island_rect();
+        let (bx, by, bw, bh) = App::ctrl_rects(w, h)[1];
+        let (px, py) = (((ix + bx + bw / 2.0) * a.scale) as i32, ((iy + by + bh / 2.0) * a.scale) as i32);
+        let mut log = String::new();
+        let mut rec = |a: &mut App, log: &mut String, label: &str, frames: u32| {
+            for _ in 0..frames {
+                shoot(a, label, 1);
+                let (x, y, w, h) = a.island_rect();
+                log.push_str(&format!("{label} {x:.2} {y:.2} {w:.2} {h:.2}\n"));
+            }
+        };
+        a.press(true, px, py);
+        rec(a, &mut log, "pressplay", 10);
+        a.press(false, px, py);
+        a.click(px, py);
+        rec(a, &mut log, "released", 16);
+        if let Some(m) = &mut a.media {
+            m.playing = false;
+        }
+        rec(a, &mut log, "paused", 16);
+        let _ = std::fs::write(dir.join("press.txt"), log);
+    }
     a.set_hover(false);
     shoot(a, "collapse", 36);
     a.show_toast(Toast::Notify { title: "Alex".into(), body: "Are we still on for tonight?".into() }, 1.0);
