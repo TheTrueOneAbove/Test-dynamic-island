@@ -1,2 +1,77 @@
-# Test-dynamic-island
-Testing 
+# Dynamic Island for Windows + Android
+
+A small, smooth, themeable **Dynamic Island / notch** overlay for Windows, with a built-in
+assistant (**Claude the Second**), plus a lightweight **Android companion** that does the same
+over your phone's camera cut-out.
+
+```
+windows/   Rust app (≈0.5 MB exe, no runtime needed)
+android/   Kotlin companion app (≈40 KB release APK, zero dependencies)
+```
+
+> **Status — please read.** Both apps compile (Windows `x86_64-pc-windows-gnu` cross-build, Android
+> `assembleDebug`/`assembleRelease`; CI builds the real MSVC `.exe`). They have **not been run on a
+> real Windows PC or Android phone yet** — they were written and compile-checked in a Linux sandbox.
+> Expect to tweak visuals/edge cases on first run; open an issue with a screenshot. See
+> [What is and isn't verified](#what-is-and-isnt-verified).
+
+## Windows app
+
+| | |
+|---|---|
+| **Smooth** | Under-damped spring physics (a little bounce), paced to your monitor's refresh via DWM. The loop **stops completely when the island is settled** — idle CPU ≈ 0. |
+| **Tiny RAM** | Native Rust + Win32. Software Direct2D into one ~0.5 MB bitmap in a layered window — no WebView, no GPU swapchain, no async runtime. Expect a working set in the low tens of MB (measure it: Task Manager → Details). |
+| **Looks** | Pill or **Notch** (flush with the top edge, concave fillets). 7 colour themes + custom colours. Album-art / video-thumbnail tinting. |
+| **OLED mode** | True `#000000`, no gradients/borders/shadow, dimmer text and accents, and a 1–2 px **pixel-shift every minute** against burn-in. |
+| **Works with other apps & video** | Anything that publishes to Windows' media controls shows up: Spotify, **YouTube / Netflix / Twitch in Chrome, Edge, Firefox**, VLC, Apple Music… with title, artist, thumbnail, progress and ⏮ ⏯ ⏭ buttons. |
+| **System events** | Volume OSD, charger plugged/unplugged, low battery. Auto-hides for fullscreen games / presentations. |
+| **Your own notifications** | `DynamicIsland.exe --notify "Title" "Body"` from any script or app. |
+| **Claude the Second** | Built-in assistant. `Ctrl+Alt+Space` (or click the idle island / tray icon) → type. Optional voice: say **"Hey Claude"**. |
+
+### Run it
+1. Download `DynamicIsland.exe` from the latest [Actions run / release](../../actions) and run it. A tray icon appears; right-click it (or right-click the island) for all settings.
+2. Settings live in `%APPDATA%\DynamicIsland\config.json` (tray → *Open settings file*).
+
+### Tray menu
+Shape (Pill/Notch) · Colour theme · **OLED mode** · album-art tint · idle island · hide in games · Ask Claude · **Voice activation** · Speak replies · Start with Windows · Test notification · Reload settings.
+
+### Claude the Second
+* Needs your own Anthropic API key. Type `/key sk-ant-…` into the prompt box (saved to `config.json`, **plaintext in your user profile**) or set the `ANTHROPIC_API_KEY` environment variable. Nothing is bundled or sent anywhere else.
+* Default model `claude-opus-5-5` (change `"model"` in `config.json`, e.g. `claude-haiku-5-5` for cheaper/faster). Replies are asked to be ≤ ~60 words and shown in the island.
+* Instant local commands (no API call): *pause, play, next, previous, volume up/down, mute, "open notepad/calc/paint/explorer/settings/task manager", "what time is it"*. `/clear` resets the conversation.
+* **Voice (off by default; tray → Voice activation).** Wake phrase is matched on-device with a tiny closed phrase list ("hey claude", "hey claude the second", "okay claude"). After the wake word it tries one dictation request for your command; Windows only allows that if **Settings → Privacy → Speech → Online speech recognition** is on — otherwise it just opens the text prompt. Desktop-app microphone access must be enabled. Replies are spoken after a voice command, or always with *Speak replies aloud*.
+
+### Build from source
+```
+cd windows
+cargo build --release            # on Windows (MSVC)
+# or cross-compile from Linux:
+rustup target add x86_64-pc-windows-gnu && sudo apt install mingw-w64
+RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --target x86_64-pc-windows-gnu
+```
+
+## Android companion
+
+Over the camera cut-out (or top-centre if there's none): animated pill/notch, **media & video** (YouTube, Spotify, Netflix… any media session) with controls and progress, **notifications** (tap to open; calls stay longer), charger/low-battery toasts, the same themes, **OLED** mode, album-art tint. No AI assistant on the phone (PC-only, as requested).
+
+1. Install `DynamicIslandCompanion.apk` (CI artifact; it's debug-signed so it installs directly).
+2. Open the app → grant **Display over other apps** and **Notification access** → pick a style → *Preview*.
+
+It hosts the overlay inside a `NotificationListenerService`, so one grant gives it notifications *and* media sessions, with no foreground-service notification. Zero third-party libraries.
+
+Build: `cd android && ./gradlew assembleRelease` (needs JDK 17 + Android SDK 34).
+
+## What is and isn't verified
+
+**Verified:** Windows crate cross-compiles to a stand-alone `.exe` (imports only system DLLs); Android builds and the release APK is signed/valid.
+
+**Not verified (no Windows/Android device was available):** rendering, animation feel, click-through behaviour, hover/expand, tray menu, volume/battery events, SMTC media on your machines, wake-word recognition, the Claude request against the live API, and all Android overlay behaviour (cut-out positioning, touch handling, Android-version quirks). RAM/CPU figures above are design goals, not measurements.
+
+**Known limits**
+* **Windows can't mirror other apps' toast notifications** — that API requires a packaged (MSIX) app with a special grant. Media, volume, battery and `--notify` are supported instead.
+* Volume OSD follows the default output device at launch (restart after switching devices).
+* The island is shown on the primary monitor. Exclusive-fullscreen games hide it (configurable); borderless/windowed video keeps it visible.
+* Android: OEM battery savers can kill listener services — exempt the app. Overlays aren't drawn over the lock screen.
+
+## Not affiliated
+This is an independent project. It is not affiliated with or endorsed by Apple, Microsoft or Google; "Dynamic Island" is used descriptively for the interaction style.
