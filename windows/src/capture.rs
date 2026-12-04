@@ -112,11 +112,15 @@ pub fn run(a: &mut App, dir: &str) {
         };
         let d = PathBuf::from(dir);
         let _ = std::fs::create_dir_all(&d);
+        a.cfg.usage = true;
         for (name, pw, ph, px) in crate::appwin::capture_pages(demo) {
             write_bmp(&d.join(format!("app_{name}.bmp")), pw, ph, &px);
         }
+        a.cfg.usage = false;
     }
     crate::clock::set_virtual();
+    a.cfg.enabled = true;
+    a.suppressed = false;
     let dir = PathBuf::from(dir);
     let _ = std::fs::create_dir_all(&dir);
     a.r.set_backdrop_pixels(&backdrop_pixels(a.r.wpx, a.r.hpx));

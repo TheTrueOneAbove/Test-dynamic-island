@@ -52,6 +52,7 @@ pub struct Renderer {
     sat: Option<ID2D1Effect>,
     glass_blur: Option<ID2D1Effect>,
     refr: RefCell<Refr>,
+    ambient: RefCell<Option<ID2D1BitmapRenderTarget>>,
     mem: HDC,
     dib: HBITMAP,
     old: HGDIOBJ,
@@ -66,9 +67,6 @@ pub struct Renderer {
     pub f_small: IDWriteTextFormat,
     pub f_body: IDWriteTextFormat,
     pub f_big: IDWriteTextFormat,
-    pub f_large: IDWriteTextFormat,
-    pub f_head: IDWriteTextFormat,
-    pub f_wrap: IDWriteTextFormat,
     f_icon: IDWriteTextFormat,
     f_icon_l: IDWriteTextFormat,
 }
@@ -212,10 +210,6 @@ impl Renderer {
             let f_small = fmt(textf, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
             let f_body = fmt(textf, 13.5, DWRITE_FONT_WEIGHT_NORMAL)?;
             let f_big = fmt(display, 17.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-            let f_large = fmt(display, 26.0, DWRITE_FONT_WEIGHT_BOLD)?;
-            let f_head = fmt(textf, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-            let f_wrap = fmt(textf, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?;
-            f_wrap.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
             f_body.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
             f_body.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_PROPORTIONAL, 1.12, 0.85)?;
             let f_icon = fmt(icons, 16.0, DWRITE_FONT_WEIGHT_NORMAL)?;
@@ -231,10 +225,10 @@ impl Renderer {
             }
 
             Ok(Renderer {
-                dw, rt, cur: RefCell::new(main.clone()), main, d2d, dc, blur, layers, mask, backdrop, grab, sat, glass_blur, refr: RefCell::new(Refr::default()), mem, dib, old,
+                dw, rt, cur: RefCell::new(main.clone()), main, d2d, dc, blur, layers, mask, backdrop, grab, sat, glass_blur, refr: RefCell::new(Refr::default()), ambient: RefCell::new(None), mem, dib, old,
                 bits: bits as *mut u8, brush, scale, wpx, hpx,
                 dirty: RefCell::new(RECT { left: 0, top: 0, right: wpx, bottom: hpx }),
-                f_title, f_sub, f_small, f_body, f_big, f_large, f_head, f_wrap, f_icon, f_icon_l,
+                f_title, f_sub, f_small, f_body, f_big, f_icon, f_icon_l,
             })
         }
     }
@@ -732,6 +726,83 @@ impl Renderer {
             s.EndFigure(D2D1_FIGURE_END_CLOSED);
             s.Close()?;
             Ok(g)
+        }
+    }
+
+    fn lgrad(&self, stops: &[(f32, Rgb, f32)], p0: (f32, f32), p1: (f32, f32)) -> Option<ID2D1LinearGradientBrush> {
+        unsafe {
+            let st: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|(p, c, a)| D2D1_GRADIENT_STOP { position: *p, color: col(*c, *a) }).collect();
+            let t = self.t();
+            let coll = t.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(p0.0, p0.1), endPoint: pt(p1.0, p1.1) };
+            t.CreateLinearGradientBrush(&props, None, &coll).ok()
+        }
+    }
+
+    /// Rounded rect filled with a linear gradient from p0 to p1.
+    pub fn fill_rrect_grad(&self, x: f32, y: f32, w: f32, h: f32, r: f32, stops: &[(f32, Rgb, f32)], p0: (f32, f32), p1: (f32, f32)) {
+        let rr = D2D1_ROUNDED_RECT { rect: rect(x, y, w, h), radiusX: r, radiusY: r };
+        if let Some(b) = self.lgrad(stops, p0, p1) {
+            unsafe { self.t().FillRoundedRectangle(&rr, &b) };
+        }
+    }
+
+    pub fn stroke_rrect_grad(&self, x: f32, y: f32, w: f32, h: f32, r: f32, stops: &[(f32, Rgb, f32)], p0: (f32, f32), p1: (f32, f32), sw: f32) {
+        let rr = D2D1_ROUNDED_RECT { rect: rect(x, y, w, h), radiusX: r, radiusY: r };
+        if let Some(b) = self.lgrad(stops, p0, p1) {
+            unsafe { self.t().DrawRoundedRectangle(&rr, &b, sw, None) };
+        }
+    }
+
+    /// Text painted with a horizontal gradient.
+    pub fn text_grad(&self, s: &str, f: &IDWriteTextFormat, x: f32, y: f32, w: f32, h: f32, stops: &[(f32, Rgb, f32)], gw: f32) {
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        if let Some(b) = self.lgrad(stops, (x, y), (x + gw, y + h * 0.3)) {
+            unsafe { self.t().DrawText(&wide, f, &rect(x, y, w, h), &b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) };
+        }
+    }
+
+    /// Soft radial glow (colour fading to transparent).
+    pub fn glow(&self, cx: f32, cy: f32, rx: f32, ry: f32, c: Rgb, a: f32) {
+        unsafe {
+            let t = self.t();
+            let st = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: col(c, a) },
+                D2D1_GRADIENT_STOP { position: 0.45, color: col(c, a * 0.45) },
+                D2D1_GRADIENT_STOP { position: 1.0, color: col(c, 0.0) },
+            ];
+            let Ok(coll) = t.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: pt(cx, cy), gradientOriginOffset: pt(0.0, 0.0), radiusX: rx, radiusY: ry };
+            if let Ok(b) = t.CreateRadialGradientBrush(&props, None, &coll) {
+                let e = D2D1_ELLIPSE { point: pt(cx, cy), radiusX: rx, radiusY: ry };
+                t.FillEllipse(&e, &b);
+            }
+        }
+    }
+
+    /// Big soft colour fields behind the app, drawn at 1/6 resolution and scaled up (they're
+    /// blurry anyway), so animating them costs almost nothing. `blobs`: (cx, cy, r, colour, alpha)
+    /// in DIPs of the full surface.
+    pub fn ambient(&self, w: f32, h: f32, base: Rgb, blobs: &[(f32, f32, f32, Rgb, f32)]) {
+        const K: f32 = 6.0;
+        unsafe {
+            let mut slot = self.ambient.borrow_mut();
+            if slot.is_none() {
+                let sz = D2D_SIZE_F { width: (w / K).ceil(), height: (h / K).ceil() };
+                *slot = self.main.CreateCompatibleRenderTarget(Some(&sz), None, None, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE).ok();
+            }
+            let Some(bt) = slot.as_ref() else { return };
+            let prev = self.cur.replace(bt.cast::<ID2D1RenderTarget>().unwrap());
+            bt.BeginDraw();
+            bt.Clear(Some(&col(base, 1.0)));
+            for (cx, cy, r, c, a) in blobs {
+                self.glow(cx / K, cy / K, r / K, r / K * 0.82, *c, *a);
+            }
+            let _ = bt.EndDraw(None, None);
+            *self.cur.borrow_mut() = prev;
+            if let Ok(bmp) = bt.GetBitmap() {
+                self.t().DrawBitmap(&bmp, Some(&rect(0.0, 0.0, w, h)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            }
         }
     }
 
