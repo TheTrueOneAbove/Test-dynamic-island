@@ -27,6 +27,7 @@ pub const T_TICK: usize = 1;
 pub const T_SLOW: usize = 2;
 pub const T_HOVER: usize = 3;
 pub const T_EXPIRE: usize = 4;
+pub const T_MEDIA_GONE: usize = 5;
 
 pub const ID_SHAPE_PILL: usize = 100;
 pub const ID_SHAPE_NOTCH: usize = 101;
@@ -118,6 +119,16 @@ pub struct App {
     act: Spring,
     /// Whole-island opacity: 0 while hidden ("hide until something happens").
     vis: Spring,
+    /// Play/pause icon morph: 0 = pause bars (playing), 1 = play triangle (paused).
+    pp: Spring,
+    /// Equaliser amplitude: settles flat when paused.
+    eq: Spring,
+    /// Volume bar level (animated instead of jumping).
+    vol_s: Spring,
+    /// Pressed transport button and its press amount.
+    btn: Option<usize>,
+    btn_s: Spring,
+    force_swap: bool,
     cout: Spring,
     in_delay: f32,
     layer: usize,
@@ -192,7 +203,7 @@ impl App {
         let mut a = App {
             cfg, theme, hwnd, r, scale, mon,
             w: Spring::new(34.0), h: Spring::new(34.0), rad: Spring::new(17.0), press: Spring::with(1.0, anim::PRESS),
-            cin: Spring::with(0.0, anim::CONTENT), act: Spring::with(0.0, anim::Preset::new(0.45, 1.0)), vis: Spring::with(0.0, anim::Preset::new(0.32, 1.0)), cout: Spring::with(0.0, anim::Preset::new(0.20, 1.0)),
+            cin: Spring::with(0.0, anim::CONTENT), act: Spring::with(0.0, anim::Preset::new(0.45, 1.0)), vis: Spring::with(0.0, anim::Preset::new(0.32, 1.0)), pp: Spring::with(0.0, anim::Preset::new(0.28, 1.0)), eq: Spring::with(0.0, anim::Preset::new(0.5, 1.0)), vol_s: Spring::with(0.0, anim::Preset::new(0.22, 1.0)), btn: None, btn_s: Spring::with(0.0, anim::Preset::new(0.16, 1.0)), force_swap: false, cout: Spring::with(0.0, anim::Preset::new(0.20, 1.0)),
             in_delay: 0.0, layer: 0, out: None, cur_tw: 0.0, cur_th: 0.0,
             hover: false, toast: None, cl: Cl::Off, cl_until: None, media: None,
             media_tx, voice_tx, history: Vec::new(), tts: Tts::new(), vol: None,
@@ -319,8 +330,9 @@ impl App {
         }
         self.act.set(if k == Kind::Idle { 0.0 } else { 1.0 });
         self.vis.set(if k == Kind::Idle && !self.cfg.idle_visible { 0.0 } else { 1.0 });
-        if k != self.last_kind || (tw, th) != (self.cur_tw, self.cur_th) {
-            if k != self.last_kind {
+        let swap = k != self.last_kind || std::mem::take(&mut self.force_swap);
+        if swap || (tw, th) != (self.cur_tw, self.cur_th) {
+            if swap {
                 // Freeze what's on screen now into the outgoing layer and fade it away.
                 if self.cin.x > 0.02 && self.cur_tw > 0.0 {
                     self.out = Some(Outgoing { layer: self.layer, tw: self.cur_tw, th: self.cur_th });
@@ -452,12 +464,24 @@ impl App {
     // ---------- inputs from other subsystems ----------
     pub fn on_media(&mut self, s: Snapshot) {
         if !s.active {
-            self.media = None;
-            self.hover = false;
-            self.retarget();
-            self.dirty = true;
+            // Players often report "no session" for a moment around play/pause or a track
+            // change. Wait before collapsing so the island doesn't flicker shut and reopen.
+            if self.media.is_some() {
+                unsafe {
+                    SetTimer(Some(self.hwnd), T_MEDIA_GONE, 1500, None);
+                }
+            }
             return;
         }
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), T_MEDIA_GONE);
+        }
+        if self.media.as_ref().map_or(false, |m| m.key != s.key) {
+            // New track: cross-fade the content like a page turn.
+            self.force_swap = true;
+        }
+        self.pp.set(if s.playing { 0.0 } else { 1.0 });
+        self.eq.set(if s.playing { 1.0 } else { 0.0 });
         let (mut art_px, mut art, mut accent) = (Vec::new(), None, None);
         if let Some(old) = self.media.take() {
             if old.key == s.key {
@@ -485,7 +509,23 @@ impl App {
         self.dirty = true;
     }
 
+    /// Debounced end of media (see `on_media`).
+    pub fn media_gone(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), T_MEDIA_GONE);
+        }
+        self.media = None;
+        self.hover = false;
+        self.retarget();
+        self.dirty = true;
+    }
+
     pub fn on_volume(&mut self, level: f32, muted: bool) {
+        self.vol_s.set(if muted { 0.0 } else { level.clamp(0.0, 1.0) });
+        if !matches!(self.toast, Some((Toast::Volume { .. }, _))) {
+            // First appearance: start the bar at the level instead of sweeping up from 0.
+            self.vol_s.snap(if muted { 0.0 } else { level.clamp(0.0, 1.0) });
+        }
         // Re-showing the same toast just updates it in place (no cross-fade).
         self.show_toast(Toast::Volume { level, muted }, 1.6);
     }
@@ -533,12 +573,27 @@ impl App {
         // Expanded + paused: the progress text doesn't move, nothing to do.
     }
 
-    pub fn press(&mut self, down: bool) {
-        if self.cfg.reduce_motion {
-            return;
+    pub fn press(&mut self, down: bool, px: i32, py: i32) {
+        if down && self.last_kind == Kind::MediaX {
+            // Pressing a control highlights just that button; the island itself stays put.
+            self.btn = self.hit_button(px, py);
+            self.btn_s.set(if self.btn.is_some() { 1.0 } else { 0.0 });
+        } else if !down {
+            self.btn_s.set(0.0);
+            self.press.set(1.0);
+        } else if !self.cfg.reduce_motion {
+            self.press.set(0.965);
         }
-        self.press.set(if down { 0.955 } else { 1.0 });
         self.animating = true;
+    }
+
+    fn hit_button(&self, px: i32, py: i32) -> Option<usize> {
+        let (x, y) = (px as f32 / self.scale, py as f32 / self.scale);
+        let (ix, iy, w, h) = self.island_rect();
+        let (lx, ly) = (x - (ix + w / 2.0 - self.cur_tw / 2.0), y - (iy + h / 2.0 - self.cur_th / 2.0));
+        Self::ctrl_rects(self.cur_tw, self.cur_th)
+            .iter()
+            .position(|(rx, ry, rw, rh)| lx >= rx - 4.0 && lx <= rx + rw + 4.0 && ly >= ry - 4.0 && ly <= ry + rh + 4.0)
     }
 
     // ---------- frame ----------
@@ -559,7 +614,7 @@ impl App {
         } else if self.cin.target != 1.0 {
             self.cin.set(1.0);
         }
-        for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.cout, &mut self.act, &mut self.vis] {
+        for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.cout, &mut self.act, &mut self.vis, &mut self.pp, &mut self.eq, &mut self.vol_s, &mut self.btn_s] {
             s.step(dt);
         }
         if self.out.is_some() && self.cout.x <= 0.01 && self.cout.v.abs() < 0.05 {
@@ -576,11 +631,15 @@ impl App {
             && self.cin.settled_eps(0.003)
             && self.act.settled_eps(0.003)
             && self.vis.settled_eps(0.003)
+            && self.pp.settled_eps(0.003)
+            && self.eq.settled_eps(0.003)
+            && self.vol_s.settled_eps(0.002)
+            && self.btn_s.settled_eps(0.003)
             && self.cin.target == 1.0
             && self.in_delay <= 0.0
             && self.out.is_none();
         if done {
-            for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.act, &mut self.vis] {
+            for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.act, &mut self.vis, &mut self.pp, &mut self.eq, &mut self.vol_s, &mut self.btn_s] {
                 s.finish();
             }
             if !self.live() {
@@ -724,7 +783,8 @@ impl App {
             Kind::MediaX => self.draw_media_expanded(w, h, accent, accent2, txt, sub, t),
             Kind::Vol => {
                 if let Some((Toast::Volume { level, muted }, _)) = &self.toast {
-                    let lv = if *muted { 0.0 } else { level.clamp(0.0, 1.0) };
+                    let _ = (level, muted);
+                    let lv = self.vol_s.x.clamp(0.0, 1.0);
                     let ch = if lv <= 0.001 { '\u{E74F}' } else if lv < 0.34 { '\u{E993}' } else if lv < 0.67 { '\u{E994}' } else { '\u{E995}' };
                     r.glyph(ch, 12.0, cy - 14.0, 28.0, 28.0, 17.0, txt, 1.0);
                     let (x0, x1) = (48.0, w - 52.0);
@@ -849,13 +909,9 @@ impl App {
         let bx = w - 34.0;
         for i in 0..4 {
             let f = i as f32;
-            let hgt = if m.playing {
-                let a = (t * (3.1 + f * 0.9) + f * 1.7).sin() * 0.5 + 0.5;
-                let b = (t * (1.3 + f * 0.37) + f * 2.3).sin() * 0.5 + 0.5;
-                4.0 + 13.0 * (a * 0.65 + b * 0.35)
-            } else {
-                3.5
-            };
+            let a = (t * (3.1 + f * 0.9) + f * 1.7).sin() * 0.5 + 0.5;
+            let b = (t * (1.3 + f * 0.37) + f * 2.3).sin() * 0.5 + 0.5;
+            let hgt = 3.5 + 13.5 * (a * 0.65 + b * 0.35) * self.eq.x.clamp(0.0, 1.2);
             r.fill_rrect(bx + f * 6.0, h / 2.0 - hgt / 2.0, 3.2, hgt, 1.6, if i % 2 == 0 { accent } else { accent2 }, 1.0);
         }
     }
@@ -887,10 +943,10 @@ impl App {
         r.text(&m.title, &r.f_title, tx, 20.0, tw - 30.0, 21.0, txt, 1.0);
         let who = if m.artist.is_empty() { friendly_app(&m.app) } else { m.artist.clone() };
         r.text(&who, &r.f_sub, tx, 42.0, tw - 30.0, 18.0, sub, 1.0);
-        if m.playing {
+        if self.eq.x > 0.01 {
             for i in 0..3 {
                 let f = i as f32;
-                let hgt = 3.0 + 10.0 * ((t * (3.0 + f) + f * 2.0).sin() * 0.5 + 0.5);
+                let hgt = 3.0 + 10.0 * ((t * (3.0 + f) + f * 2.0).sin() * 0.5 + 0.5) * self.eq.x;
                 r.fill_rrect(w - 34.0 + f * 5.5, 34.0 - hgt, 2.8, hgt, 1.4, accent, 1.0);
             }
         }
@@ -911,25 +967,33 @@ impl App {
         let rc = Self::ctrl_rects(w, h);
         for (i, (x, y, ww, hh)) in rc.iter().enumerate() {
             let (cx, cy) = (x + ww / 2.0, y + hh / 2.0);
+            let pressed = if self.btn == Some(i) { self.btn_s.x.clamp(0.0, 1.0) } else { 0.0 };
+            let k = 1.0 - 0.14 * pressed; // pressed buttons shrink a little and dim
             match i {
                 1 => {
-                    r.fill_ellipse(cx, cy, 18.0, [1.0; 3], 0.96);
-                    let ink: Rgb = [0.04; 3];
-                    if m.playing {
-                        r.fill_rrect(cx - 5.5, cy - 6.5, 4.0, 13.0, 1.4, ink, 1.0);
-                        r.fill_rrect(cx + 1.5, cy - 6.5, 4.0, 13.0, 1.4, ink, 1.0);
-                    } else {
-                        r.fill_poly(&[(cx - 3.5, cy - 7.0), (cx + 7.0, cy), (cx - 3.5, cy + 7.0)], ink, 1.0);
+                    // Translucent halo while pressed, like iOS.
+                    if pressed > 0.01 {
+                        r.fill_ellipse(cx, cy, 22.0, [1.0; 3], 0.18 * pressed);
                     }
+                    r.fill_ellipse(cx, cy, 18.0 * k, [1.0; 3], 0.96 - 0.2 * pressed);
+                    let ink: Rgb = [0.04; 3];
+                    let m = self.pp.x.clamp(0.0, 1.0);
+                    let l = |a: (f32, f32), b: (f32, f32)| (cx + (a.0 + (b.0 - a.0) * m) * k, cy + (a.1 + (b.1 - a.1) * m) * k);
+                    // Pause bars morph into the two halves of the play triangle.
+                    r.fill_poly(&[l((-5.5, -6.5), (-3.5, -7.0)), l((-1.5, -6.5), (1.75, -3.5)), l((-1.5, 6.5), (1.75, 3.5)), l((-5.5, 6.5), (-3.5, 7.0))], ink, 1.0);
+                    r.fill_poly(&[l((1.5, -6.5), (1.75, -3.5)), l((5.5, -6.5), (7.0, 0.0)), l((5.5, 6.5), (7.0, 0.0)), l((1.5, 6.5), (1.75, 3.5))], ink, 1.0);
                 }
                 _ => {
-                    // Skip back / forward: two triangles + bar, mirrored.
+                    if pressed > 0.01 {
+                        r.fill_ellipse(cx, cy, 19.0, [1.0; 3], 0.14 * pressed);
+                    }
                     let d = if i == 0 { -1.0 } else { 1.0 };
-                    let tri = |ox: f32| [(cx + d * (ox - 5.0), cy - 6.0), (cx + d * (ox + 3.0), cy), (cx + d * (ox - 5.0), cy + 6.0)];
-                    r.fill_poly(&tri(-3.0), txt, 0.92);
-                    r.fill_poly(&tri(5.0), txt, 0.92);
-                    let bx = if d > 0.0 { cx + 8.5 } else { cx - 10.5 };
-                    r.fill_rrect(bx, cy - 6.0, 2.0, 12.0, 1.0, txt, 0.92);
+                    let tri = |ox: f32| [(cx + d * (ox - 5.0) * k, cy - 6.0 * k), (cx + d * (ox + 3.0) * k, cy), (cx + d * (ox - 5.0) * k, cy + 6.0 * k)];
+                    let al = 0.92 - 0.35 * pressed;
+                    r.fill_poly(&tri(-3.0), txt, al);
+                    r.fill_poly(&tri(5.0), txt, al);
+                    let bx = if d > 0.0 { cx + 8.5 * k } else { cx - 10.5 * k };
+                    r.fill_rrect(bx, cy - 6.0 * k, 2.0, 12.0 * k, 1.0, txt, al);
                 }
             }
         }
@@ -945,15 +1009,17 @@ impl App {
         let (ix, iy, w, h) = self.island_rect();
         match self.last_kind {
             Kind::MediaX => {
-                // Buttons are laid out for the final size, centred in the live island.
-                let (lx, ly) = (x - (ix + w / 2.0 - self.cur_tw / 2.0), y - (iy + h / 2.0 - self.cur_th / 2.0));
-                for (i, (rx, ry, rw, rh)) in Self::ctrl_rects(self.cur_tw, self.cur_th).iter().enumerate() {
-                    if lx >= *rx && lx <= rx + rw && ly >= *ry && ly <= ry + rh {
-                        let _ = self.media_tx.send(match i {
-                            0 => MediaCmd::Prev,
-                            1 => MediaCmd::PlayPause,
-                            _ => MediaCmd::Next,
-                        });
+                if let Some(i) = self.hit_button(px, py) {
+                    let _ = self.media_tx.send(match i {
+                        0 => MediaCmd::Prev,
+                        1 => MediaCmd::PlayPause,
+                        _ => MediaCmd::Next,
+                    });
+                    if i == 1 {
+                        // Instant feedback; the player's next update confirms it.
+                        self.pp.set(1.0 - self.pp.target);
+                        self.eq.set(1.0 - self.pp.target);
+                        self.animating = true;
                     }
                 }
             }
