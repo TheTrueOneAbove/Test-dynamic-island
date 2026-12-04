@@ -39,10 +39,7 @@ pub struct Renderer {
     mask: ID2D1Layer,
     // Liquid glass: what's behind the island, blurred, saturated and slightly magnified.
     backdrop: Option<ID2D1Bitmap>,
-    grab_dc: HDC,
-    grab_bmp: HBITMAP,
-    grab_old: HGDIOBJ,
-    grab_bits: *mut u8,
+    grab: Option<(HDC, HBITMAP, HGDIOBJ, *mut u8)>,
     sat: Option<ID2D1Effect>,
     glass_blur: Option<ID2D1Effect>,
     mem: HDC,
@@ -90,7 +87,8 @@ fn has_family(dw: &IDWriteFactory, name: PCWSTR) -> bool {
 }
 
 impl Renderer {
-    pub fn new(w_dip: f32, h_dip: f32, scale: f32) -> windows::core::Result<Renderer> {
+    /// `glass`: also allocate the liquid-glass backdrop buffers (only when that material is on).
+    pub fn new(w_dip: f32, h_dip: f32, scale: f32, glass: bool) -> windows::core::Result<Renderer> {
         unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
@@ -165,22 +163,27 @@ impl Renderer {
             };
             // Window-sized, opaque backdrop bitmap (alpha ignored) at the window's DPI, so it
             // lines up 1:1 with the island in DIPs.
-            let backdrop = rt
-                .CreateBitmap(
-                    D2D_SIZE_U { width: wpx as u32, height: hpx as u32 },
-                    None,
-                    0,
-                    &D2D1_BITMAP_PROPERTIES {
-                        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
-                        dpiX: 96.0 * scale,
-                        dpiY: 96.0 * scale,
-                    },
-                )
-                .ok();
-            let grab_dc = CreateCompatibleDC(None);
-            let mut gbits = std::ptr::null_mut();
-            let grab_bmp = CreateDIBSection(Some(grab_dc), &bmi, DIB_RGB_COLORS, &mut gbits, None, 0)?;
-            let grab_old = SelectObject(grab_dc, grab_bmp.into());
+            let (backdrop, grab) = if glass {
+                let bd = rt
+                    .CreateBitmap(
+                        D2D_SIZE_U { width: wpx as u32, height: hpx as u32 },
+                        None,
+                        0,
+                        &D2D1_BITMAP_PROPERTIES {
+                            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                            dpiX: 96.0 * scale,
+                            dpiY: 96.0 * scale,
+                        },
+                    )
+                    .ok();
+                let gdc = CreateCompatibleDC(None);
+                let mut gbits = std::ptr::null_mut();
+                let gbmp = CreateDIBSection(Some(gdc), &bmi, DIB_RGB_COLORS, &mut gbits, None, 0)?;
+                let gold = SelectObject(gdc, gbmp.into());
+                (bd, Some((gdc, gbmp, gold, gbits as *mut u8)))
+            } else {
+                (None, None)
+            };
 
             let display = if has_family(&dw, w!("Segoe UI Variable Display")) { w!("Segoe UI Variable Display") } else { w!("Segoe UI") };
             let textf = if has_family(&dw, w!("Segoe UI Variable Text")) { w!("Segoe UI Variable Text") } else { w!("Segoe UI") };
@@ -211,8 +214,7 @@ impl Renderer {
             }
 
             Ok(Renderer {
-                dw, rt, cur: RefCell::new(main.clone()), main, d2d, dc, blur, layers, mask, backdrop, grab_dc, grab_bmp, grab_old,
-                grab_bits: gbits as *mut u8, sat, glass_blur, mem, dib, old,
+                dw, rt, cur: RefCell::new(main.clone()), main, d2d, dc, blur, layers, mask, backdrop, grab, sat, glass_blur, mem, dib, old,
                 bits: bits as *mut u8, brush, scale, wpx, hpx,
                 dirty: RefCell::new(RECT { left: 0, top: 0, right: wpx, bottom: hpx }),
                 f_title, f_sub, f_small, f_body, f_big, f_icon, f_icon_l,
@@ -384,18 +386,18 @@ impl Renderer {
     /// `(sx, sy)`) into the backdrop. Plain BitBlt without CAPTUREBLT skips layered windows,
     /// so the island itself is never captured.
     pub fn grab_backdrop(&self, sx: i32, sy: i32, r: RECT) {
-        let Some(bd) = &self.backdrop else { return };
+        let (Some(bd), Some((gdc, _, _, gbits))) = (&self.backdrop, self.grab) else { return };
         let r = RECT { left: r.left.clamp(0, self.wpx), top: r.top.clamp(0, self.hpx), right: r.right.clamp(0, self.wpx), bottom: r.bottom.clamp(0, self.hpx) };
         if r.right <= r.left || r.bottom <= r.top {
             return;
         }
         unsafe {
             let screen = GetDC(None);
-            let _ = BitBlt(self.grab_dc, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(screen), sx + r.left, sy + r.top, SRCCOPY);
+            let _ = BitBlt(gdc, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(screen), sx + r.left, sy + r.top, SRCCOPY);
             ReleaseDC(None, screen);
             let _ = GdiFlush();
             let pitch = (self.wpx * 4) as u32;
-            let src = self.grab_bits.add((r.top * self.wpx * 4 + r.left * 4) as usize);
+            let src = gbits.add((r.top * self.wpx * 4 + r.left * 4) as usize);
             let dst = D2D_RECT_U { left: r.left as u32, top: r.top as u32, right: r.right as u32, bottom: r.bottom as u32 };
             let _ = bd.CopyFromMemory(Some(&dst), src as *const _, pitch);
         }
@@ -660,9 +662,11 @@ impl Renderer {
 impl Drop for Renderer {
     fn drop(&mut self) {
         unsafe {
-            SelectObject(self.grab_dc, self.grab_old);
-            let _ = DeleteObject(self.grab_bmp.into());
-            let _ = DeleteDC(self.grab_dc);
+            if let Some((dc, bmp, old, _)) = self.grab {
+                SelectObject(dc, old);
+                let _ = DeleteObject(bmp.into());
+                let _ = DeleteDC(dc);
+            }
             SelectObject(self.mem, self.old);
             let _ = DeleteObject(self.dib.into());
             let _ = DeleteDC(self.mem);

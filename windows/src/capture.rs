@@ -159,6 +159,7 @@ pub fn run(a: &mut App, dir: &str) {
     // 3) Liquid glass over a busy background, every state.
     a.cfg.material = "liquid".into();
     a.restyle();
+    a.r.set_backdrop_pixels(&backdrop_pixels(a.r.wpx, a.r.hpx));
     shoot(a, "liquid", 24);
     a.media = Some(media("Midnight City", "M83", [0.45, 0.55, 1.0]));
     a.retarget();

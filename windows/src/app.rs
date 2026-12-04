@@ -185,7 +185,7 @@ impl App {
     pub fn new(hwnd: HWND, cfg: Config, media_tx: Sender<MediaCmd>, voice_tx: Sender<VoiceCmd>, icon: HICON) -> Option<App> {
         let (mon, dpi_scale) = monitor_info(None);
         let scale = dpi_scale * cfg.scale.clamp(0.6, 2.0);
-        let r = Renderer::new(WIN_W, WIN_H, scale).ok()?;
+        let r = Renderer::new(WIN_W, WIN_H, scale, cfg.material == "liquid").ok()?;
         let theme = theme_for(&cfg);
         let now = crate::clock::now();
         let full = RECT { left: 0, top: 0, right: r.wpx, bottom: r.hpx };
@@ -277,6 +277,10 @@ impl App {
             return None;
         }
         if self.content_moving() {
+            // A blinking caret doesn't need 144 fps.
+            if self.last_kind == Kind::Type && self.cfg.live_fps == 0 {
+                return Some(if self.liquid() { self.cfg.glass_fps.clamp(5, 240).max(30) } else { 30 });
+            }
             return Some(self.cfg.live_fps);
         }
         // Liquid glass keeps re-sampling the background so it never looks stale.
@@ -407,12 +411,22 @@ impl App {
 
     /// Re-apply visual settings without saving (used by `--capture`).
     pub fn restyle(&mut self) {
+        self.ensure_material_buffers();
         self.theme = theme_for(&self.cfg);
         self.retarget();
         self.prev_box = RECT { left: 0, top: 0, right: self.r.wpx, bottom: self.r.hpx };
     }
 
+    /// Liquid glass needs a backdrop bitmap + capture DIB; only keep them while it's on.
+    fn ensure_material_buffers(&mut self) {
+        let want = self.cfg.material == "liquid";
+        if want != self.r.can_glass() {
+            self.rebuild_display();
+        }
+    }
+
     pub fn apply_cfg(&mut self) {
+        self.ensure_material_buffers();
         self.theme = theme_for(&self.cfg);
         self.retarget();
         self.prev_box = RECT { left: 0, top: 0, right: self.r.wpx, bottom: self.r.hpx };
@@ -425,7 +439,7 @@ impl App {
         let (mon, dpi) = monitor_info(None);
         self.mon = mon;
         self.scale = dpi * self.cfg.scale.clamp(0.6, 2.0);
-        if let Ok(r) = Renderer::new(WIN_W, WIN_H, self.scale) {
+        if let Ok(r) = Renderer::new(WIN_W, WIN_H, self.scale, self.cfg.material == "liquid") {
             self.r = r;
             if let Some(m) = &mut self.media {
                 m.art = None;
@@ -951,6 +965,7 @@ impl App {
                 self.tts.stop();
                 self.set_cl(Cl::Off, None);
             }
+            Kind::Type => crate::close_prompt(),
             Kind::Idle => {
                 if x >= ix && x <= ix + w && y >= iy && y <= iy + h {
                     crate::open_prompt();
