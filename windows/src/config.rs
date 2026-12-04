@@ -28,7 +28,7 @@ pub struct Config {
     pub model: String,
     pub api_key: String,
     pub scale: f32,
-    /// "solid" or "glass" (frosted, blurred backdrop).
+    /// "solid" or "glass" (translucent tinted glass with sheen and rim light).
     pub material: String,
     /// No overshoot, no blur, shorter fades.
     pub reduce_motion: bool,
