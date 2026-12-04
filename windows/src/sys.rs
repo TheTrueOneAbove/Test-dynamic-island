@@ -109,7 +109,7 @@ pub fn set_autostart(on: bool) {
         }
         if on {
             if let Ok(exe) = std::env::current_exe() {
-                let v: Vec<u16> = format!("\"{}\"", exe.display()).encode_utf16().chain([0]).collect();
+                let v: Vec<u16> = format!("\"{}\" --background", exe.display()).encode_utf16().chain([0]).collect();
                 let bytes = std::slice::from_raw_parts(v.as_ptr() as *const u8, v.len() * 2);
                 let _ = RegSetValueExW(k, w!("DynamicIsland"), None, REG_SZ, Some(bytes));
             }

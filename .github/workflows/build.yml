@@ -30,6 +30,8 @@ jobs:
           workspaces: windows
       - name: Build (release)
         run: cargo build --release --locked
+      - name: Unit tests (DPAPI key store, provider + usage parsers)
+        run: cargo test --release --locked
       - name: Package
         shell: pwsh
         run: |
@@ -81,7 +83,7 @@ jobs:
           foreach ($mat in @('solid', 'glass', 'liquid')) {
             $dir = Join-Path $env:APPDATA 'DynamicIsland'
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            "{ `"material`": `"$mat`" }" | Set-Content -Encoding ascii (Join-Path $dir 'config.json')
+            "{ `"material`": `"$mat`", `"open_app_on_launch`": false }" | Set-Content -Encoding ascii (Join-Path $dir 'config.json')
             $proc = Start-Process -FilePath $exe -PassThru
             Start-Sleep -Seconds 4
             Shot "$mat-idle"
@@ -108,6 +110,21 @@ jobs:
             Get-Process dynamic-island -ErrorAction SilentlyContinue | Stop-Process
             Start-Sleep -Seconds 1
           }
+          # The app window: launching again while the island runs must open it (and not start a second island).
+          $proc = Start-Process -FilePath $exe -ArgumentList '--background' -PassThru
+          Start-Sleep -Seconds 3
+          Start-Process -FilePath $exe
+          Start-Sleep -Seconds 3
+          $n = @(Get-Process dynamic-island -ErrorAction SilentlyContinue).Count
+          $fg = [Grab]::ForegroundPid()
+          $line = "second launch: {0} island process(es); foreground pid {1} (island pid {2}) -> {3}" -f $n, $fg, $proc.Id, ($(if ($n -eq 1 -and $fg -eq $proc.Id) { 'OK' } else { 'CHECK' }))
+          $line; Add-Content ../capture/metrics.txt $line
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          ([Grab]::Top($b.Width, $b.Height)).Save("../capture/desktop_app.png")
+          $proc.Refresh()
+          $line = "with app open: working set {0:N1} MB, private {1:N1} MB" -f ($proc.WorkingSet64 / 1MB), ($proc.PrivateMemorySize64 / 1MB)
+          $line; Add-Content ../capture/metrics.txt $line
+          Get-Process dynamic-island -ErrorAction SilentlyContinue | Stop-Process
       - name: Contact sheets -> ci-capture branch (for remote review)
         if: always()
         shell: pwsh
@@ -115,7 +132,10 @@ jobs:
         run: |
           Add-Type -AssemblyName System.Drawing
           New-Item -ItemType Directory -Force -Path ../sheets | Out-Null
-          $frames = Get-ChildItem ../capture -Filter *.bmp | Sort-Object Name
+          foreach ($f in Get-ChildItem ../capture -Filter 'app_*.bmp') {
+            $img = [System.Drawing.Image]::FromFile($f.FullName); $img.Save("../sheets/$($f.BaseName).png", [System.Drawing.Imaging.ImageFormat]::Png); $img.Dispose()
+          }
+          $frames = Get-ChildItem ../capture -Filter *.bmp | Where-Object { $_.Name -notlike 'app_*' } | Sort-Object Name
           $groups = $frames | Group-Object { ($_.BaseName -split '_', 2)[1] }
           foreach ($g in $groups) {
             $pick = @(); $i = 0

@@ -23,6 +23,7 @@ pub const WM_MEDIA: u32 = WM_APP + 2;
 pub const WM_VOL: u32 = WM_APP + 3;
 pub const WM_CLAUDE: u32 = WM_APP + 4;
 pub const WM_VOICE: u32 = WM_APP + 5;
+pub const WM_OPEN_APP: u32 = WM_APP + 6;
 pub const T_TICK: usize = 1;
 pub const T_SLOW: usize = 2;
 pub const T_HOVER: usize = 3;
@@ -50,6 +51,7 @@ pub const ID_MAT_LIQUID: usize = 173;
 pub const ID_SIZE0: usize = 180; // + index into SIZES
 pub const SIZES: [(f32, &str); 4] = [(0.85, "Small"), (1.0, "Medium"), (1.18, "Large"), (1.36, "Extra large")];
 pub const ID_QUIT: usize = 199;
+pub const ID_OPEN_APP: usize = 198;
 
 pub struct MediaState {
     pub title: String,

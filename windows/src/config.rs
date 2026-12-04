@@ -1,5 +1,6 @@
 //! Settings (JSON in %APPDATA%\DynamicIsland\config.json) and colour themes.
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -25,8 +26,21 @@ pub struct Config {
     /// Optional wake-word listening ("Hey Claude"). Off by default.
     pub voice: bool,
     pub speak: bool,
+    /// Model for the Anthropic provider (kept under this name for older config files).
     pub model: String,
+    /// Legacy plain-text key; migrated into `keys` (encrypted) on first load, then cleared.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub api_key: String,
+    /// Which AI provider the assistant uses ("anthropic", "openai", "openrouter", ...).
+    pub provider: String,
+    /// Provider id → DPAPI-encrypted API key ("dpapi:…"). Never plain text.
+    pub keys: BTreeMap<String, String>,
+    /// Provider id → chosen model.
+    pub models: BTreeMap<String, String>,
+    /// Show Claude Code / Codex plan usage in the app (reads their local sign-in; opt-in).
+    pub usage: bool,
+    /// The settings app opens on launch (not when started with Windows).
+    pub open_app_on_launch: bool,
     pub scale: f32,
     /// "solid", "glass" (translucent tint) or "liquid" (true liquid glass: the live background,
     /// blurred, saturated and lensed, behind a thin tint with specular rim light).
@@ -55,6 +69,11 @@ impl Default for Config {
             speak: false,
             model: "claude-opus-5-5".into(),
             api_key: String::new(),
+            provider: "anthropic".into(),
+            keys: BTreeMap::new(),
+            models: BTreeMap::new(),
+            usage: false,
+            open_app_on_launch: true,
             scale: 1.0,
             material: "solid".into(),
             reduce_motion: false,
@@ -75,14 +94,54 @@ pub fn path() -> PathBuf {
 
 impl Config {
     pub fn load() -> Config {
-        let cfg: Config = std::fs::read_to_string(path())
+        let mut cfg: Config = std::fs::read_to_string(path())
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        if !path().exists() {
+        let legacy = std::mem::take(&mut cfg.api_key);
+        if !legacy.trim().is_empty() {
+            // Move an old plain-text key into the encrypted store.
+            cfg.set_key("anthropic", legacy.trim());
+            cfg.save();
+        } else if !path().exists() {
             cfg.save();
         }
         cfg
+    }
+
+    pub fn set_key(&mut self, provider: &str, key: &str) {
+        let key = key.trim();
+        if key.is_empty() {
+            self.keys.remove(provider);
+        } else {
+            let p = crate::secret::protect(key);
+            if !p.is_empty() {
+                self.keys.insert(provider.to_string(), p);
+            }
+        }
+    }
+
+    pub fn key_for(&self, provider: &str) -> Option<String> {
+        if let Some(k) = self.keys.get(provider).and_then(|s| crate::secret::unprotect(s)).filter(|k| !k.trim().is_empty()) {
+            return Some(k);
+        }
+        let env = crate::ai::provider(provider)?.env;
+        std::env::var(env).ok().filter(|s| !s.trim().is_empty())
+    }
+
+    pub fn model_for(&self, provider: &str) -> String {
+        if provider == "anthropic" {
+            return self.model.clone();
+        }
+        self.models.get(provider).cloned().unwrap_or_else(|| crate::ai::provider(provider).map(|p| p.default_model.to_string()).unwrap_or_default())
+    }
+
+    pub fn set_model(&mut self, provider: &str, m: &str) {
+        if provider == "anthropic" {
+            self.model = m.to_string();
+        } else {
+            self.models.insert(provider.to_string(), m.to_string());
+        }
     }
 
     pub fn save(&self) {
@@ -92,13 +151,9 @@ impl Config {
         }
     }
 
-    /// API key from the config file, falling back to the environment.
+    /// Key for the selected provider (encrypted store, then the provider's env variable).
     pub fn key(&self) -> Option<String> {
-        let k = self.api_key.trim();
-        if !k.is_empty() {
-            return Some(k.to_string());
-        }
-        std::env::var("ANTHROPIC_API_KEY").ok().filter(|s| !s.trim().is_empty())
+        self.key_for(&self.provider)
     }
 }
 

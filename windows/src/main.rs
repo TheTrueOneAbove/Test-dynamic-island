@@ -4,12 +4,15 @@
 mod ai;
 mod anim;
 mod app;
+mod appwin;
 mod capture;
 mod clock;
 mod config;
 mod media;
+mod secret;
 mod sys;
 mod ui;
+mod usage;
 mod voice;
 
 use app::*;
@@ -56,8 +59,16 @@ fn main() {
             return;
         }
 
+        let background = args.iter().any(|a| a == "--background");
         let _single = CreateMutexW(None, true, w!("Local\\DynamicIslandSingleton"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            // Already running: launching it again opens the app window.
+            if !background {
+                if let Ok(target) = FindWindowW(w!("DynamicIslandWnd"), PCWSTR::null()) {
+                    let _ = AllowSetForegroundWindow(ASFW_ANY);
+                    let _ = PostMessageW(Some(target), WM_OPEN_APP, WPARAM(0), LPARAM(0));
+                }
+            }
             return;
         }
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -112,6 +123,13 @@ fn main() {
             let _ = a.voice_tx.send(voice::VoiceCmd::Enable);
         }
         a.frame();
+        // Older "start with Windows" entries didn't pass --background: update them.
+        if sys::autostart_enabled() {
+            sys::set_autostart(true);
+        }
+        if !background && a.cfg.open_app_on_launch {
+            appwin::open(None);
+        }
 
         let mut msg = MSG::default();
         loop {
@@ -120,17 +138,21 @@ fn main() {
                     shutdown(hwnd);
                     return;
                 }
-                if pretranslate(&msg) {
+                if pretranslate(&msg) || appwin::pretranslate(&msg) {
                     continue;
                 }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
             let Some(a) = app() else { return };
-            if a.animating || a.dirty {
+            let app_moving = appwin::get().map_or(false, |w| w.animating);
+            if a.animating || a.dirty || app_moving {
                 // Shape / content transitions: every vsync, at the display's native rate.
-                a.frame();
-                if a.animating && DwmFlush().is_err() {
+                if a.animating || a.dirty {
+                    a.frame();
+                }
+                appwin::tick();
+                if (a.animating || app_moving) && DwmFlush().is_err() {
                     std::thread::sleep(std::time::Duration::from_millis(4));
                 }
             } else if let Some(cap) = a.live_cap() {
@@ -305,9 +327,10 @@ pub fn submit(text: &str, voice: bool) {
         return;
     }
     if let Some(k) = t.strip_prefix("/key ") {
-        a.cfg.api_key = k.trim().to_string();
+        let p = a.cfg.provider.clone();
+        a.cfg.set_key(&p, k);
         a.cfg.save();
-        a.reply("API key saved. Ask me anything.".into(), false);
+        a.reply("API key saved (encrypted). Ask me anything.".into(), false);
         return;
     }
     if t == "/clear" {
@@ -322,7 +345,9 @@ pub fn submit(text: &str, voice: bool) {
         return;
     }
     let Some(key) = a.cfg.key() else {
-        a.reply("Add your Anthropic API key: type /key sk-ant-… in this box, or set ANTHROPIC_API_KEY.".into(), true);
+        let name = ai::provider(&a.cfg.provider).map_or("AI", |p| p.name);
+        a.reply(format!("Add your {name} API key in the Dynamic Island app (AI page)."), true);
+        appwin::open(Some(appwin::PAGE_AI));
         return;
     };
     a.history.push(ai::Turn { user: true, text: t.to_string() });
@@ -331,7 +356,9 @@ pub fn submit(text: &str, voice: bool) {
     }
     a.from_voice = voice;
     a.set_cl(Cl::Thinking, None);
-    ai::ask(a.hwnd.0 as usize, WM_CLAUDE, key, a.cfg.model.clone(), a.history.clone());
+    let p = a.cfg.provider.clone();
+    let model = a.cfg.model_for(&p);
+    ai::ask(a.hwnd.0 as usize, WM_CLAUDE, p, key, model, a.history.clone());
 }
 
 unsafe fn show_menu(a: &mut App) {
@@ -340,6 +367,8 @@ unsafe fn show_menu(a: &mut App) {
         let _ = AppendMenuW(m, if checked { MF_STRING | MF_CHECKED } else { MF_STRING }, id, PCWSTR(w.as_ptr()));
     };
     let menu = CreatePopupMenu().unwrap_or_default();
+    add(menu, ID_OPEN_APP, "Open Dynamic Island…", false);
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let shape = CreatePopupMenu().unwrap_or_default();
     add(shape, ID_SHAPE_PILL, "Pill (floating island)", a.cfg.shape == Shape::Pill);
     add(shape, ID_SHAPE_NOTCH, "Notch (flush to top)", a.cfg.shape == Shape::Notch);
@@ -420,6 +449,10 @@ fn command(a: &mut App, id: usize) {
         ID_SPEAK => a.cfg.speak = !a.cfg.speak,
         ID_AUTOSTART => sys::set_autostart(!sys::autostart_enabled()),
         ID_ASK => open_prompt(),
+        ID_OPEN_APP => {
+            appwin::open(None);
+            return;
+        }
         ID_TEST => a.show_toast(Toast::Notify { title: "Dynamic Island".into(), body: "Notifications look like this.".into() }, 4.0),
         ID_OPEN_CFG => unsafe {
             a.cfg.save();
@@ -467,7 +500,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
                 show_menu(a);
             } else if ev == WM_LBUTTONUP {
-                open_prompt();
+                appwin::open(None);
             }
         }
         WM_TIMER => match wp.0 {
@@ -485,6 +518,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             _ => {}
         },
         WM_HOTKEY => open_prompt(),
+        WM_OPEN_APP => appwin::open(None),
         WM_MEDIA => {
             let s = Box::from_raw(lp.0 as *mut media::Snapshot);
             a.on_media(*s);

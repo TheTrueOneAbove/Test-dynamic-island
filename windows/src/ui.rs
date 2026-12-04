@@ -66,6 +66,9 @@ pub struct Renderer {
     pub f_small: IDWriteTextFormat,
     pub f_body: IDWriteTextFormat,
     pub f_big: IDWriteTextFormat,
+    pub f_large: IDWriteTextFormat,
+    pub f_head: IDWriteTextFormat,
+    pub f_wrap: IDWriteTextFormat,
     f_icon: IDWriteTextFormat,
     f_icon_l: IDWriteTextFormat,
 }
@@ -209,6 +212,10 @@ impl Renderer {
             let f_small = fmt(textf, 11.0, DWRITE_FONT_WEIGHT_MEDIUM)?;
             let f_body = fmt(textf, 13.5, DWRITE_FONT_WEIGHT_NORMAL)?;
             let f_big = fmt(display, 17.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+            let f_large = fmt(display, 26.0, DWRITE_FONT_WEIGHT_BOLD)?;
+            let f_head = fmt(textf, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+            let f_wrap = fmt(textf, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+            f_wrap.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
             f_body.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
             f_body.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_PROPORTIONAL, 1.12, 0.85)?;
             let f_icon = fmt(icons, 16.0, DWRITE_FONT_WEIGHT_NORMAL)?;
@@ -227,7 +234,7 @@ impl Renderer {
                 dw, rt, cur: RefCell::new(main.clone()), main, d2d, dc, blur, layers, mask, backdrop, grab, sat, glass_blur, refr: RefCell::new(Refr::default()), mem, dib, old,
                 bits: bits as *mut u8, brush, scale, wpx, hpx,
                 dirty: RefCell::new(RECT { left: 0, top: 0, right: wpx, bottom: hpx }),
-                f_title, f_sub, f_small, f_body, f_big, f_icon, f_icon_l,
+                f_title, f_sub, f_small, f_body, f_big, f_large, f_head, f_wrap, f_icon, f_icon_l,
             })
         }
     }
@@ -296,6 +303,13 @@ impl Renderer {
                 let info = UPDATELAYEREDWINDOWINFO { prcDirty: &full, ..info };
                 let _ = UpdateLayeredWindowIndirect(hwnd, &info);
             }
+        }
+    }
+
+    /// Copy the whole frame onto an ordinary window's DC (the settings app).
+    pub fn blit(&self, hdc: HDC) {
+        unsafe {
+            let _ = BitBlt(hdc, 0, 0, self.wpx, self.hpx, Some(self.mem), 0, 0, SRCCOPY);
         }
     }
 
