@@ -28,21 +28,22 @@ All releases: [Releases page](https://github.com/TheTrueOneAbove/Test-dynamic-is
 
 | | |
 |---|---|
-| **Smooth** | Under-damped spring physics (a little bounce), paced to your monitor's refresh via DWM. The loop **stops completely when the island is settled** — idle CPU ≈ 0. |
+| **Smooth** | iOS-style springs (response + damping): a lively expand, a critically-damped collapse, velocity kept when interrupted. Integrated at 480 Hz so it looks identical at 60/120/144/240 Hz, and paced to your monitor via DWM. Content cross-fades through the island's silhouette with scale + blur ("focuses" in, "defocuses" out) instead of popping, and never reflows mid-morph. Press feedback on click. The loop **stops completely when settled** — idle CPU ≈ 0. |
 | **Tiny RAM** | Native Rust + Win32. Software Direct2D into one ~0.5 MB bitmap in a layered window — no WebView, no GPU swapchain, no async runtime. Expect a working set in the low tens of MB (measure it: Task Manager → Details). |
-| **Looks** | Pill or **Notch** (flush with the top edge, concave fillets). 7 colour themes + custom colours. Album-art / video-thumbnail tinting. |
+| **Looks** | Pill or **Notch** (flush with the top edge, concave fillets). Plain black pill at rest; theme colours bloom in when something happens. 7 colour themes + custom colours. Album-art / video-thumbnail tinting. 4 sizes. Optional **hide until something plays or happens** (the island blooms in from nothing). |
+| **Materials** | **Solid**, **Glass** (translucent tint), or **Liquid glass**: the live background behind the island, blurred, saturated and lensed, under a thin tint with a specular rim — in every state, including typing to Claude. Liquid glass re-samples the background at `glass_fps` (default 30) while idle. DRM-protected video (e.g. Netflix in Edge) can't be sampled and shows as dark behind the glass. |
 | **OLED mode** | True `#000000`, no gradients/borders/shadow, dimmer text and accents, and a 1–2 px **pixel-shift every minute** against burn-in. |
 | **Works with other apps & video** | Anything that publishes to Windows' media controls shows up: Spotify, **YouTube / Netflix / Twitch in Chrome, Edge, Firefox**, VLC, Apple Music… with title, artist, thumbnail, progress and ⏮ ⏯ ⏭ buttons. |
 | **System events** | Volume OSD, charger plugged/unplugged, low battery. Auto-hides for fullscreen games / presentations. |
 | **Your own notifications** | `DynamicIsland.exe --notify "Title" "Body"` from any script or app. |
-| **Claude the Second** | Built-in assistant. `Ctrl+Alt+Space` (or click the idle island / tray icon) → type. Optional voice: say **"Hey Claude"**. |
+| **Claude the Second** | Built-in assistant. `Ctrl+Alt+Space` (or click the idle island / tray icon) → type right inside the island. Optional voice: say **"Hey Claude"**. |
 
 ### Run it
 1. Download `DynamicIsland.exe` (link above) and run it. A tray icon appears; right-click it (or right-click the island) for all settings.
 2. Settings live in `%APPDATA%\DynamicIsland\config.json` (tray → *Open settings file*).
 
 ### Tray menu
-Shape (Pill/Notch) · Colour theme · **OLED mode** · album-art tint · idle island · hide in games · Ask Claude · **Voice activation** · Speak replies · Start with Windows · Test notification · Reload settings.
+Shape (Pill/Notch) · Colour theme · **Material (Solid / Glass / Liquid glass)** · **Size** · **OLED mode** · **Reduce motion** · album-art tint · hide until something happens · hide in games · Ask Claude · **Voice activation** · Speak replies · Start with Windows · Test notification · Reload settings.
 
 ### Claude the Second
 * Needs your own Anthropic API key. Type `/key sk-ant-…` into the prompt box (saved to `config.json`, **plaintext in your user profile**) or set the `ANTHROPIC_API_KEY` environment variable. Nothing is bundled or sent anywhere else.
