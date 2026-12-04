@@ -1,6 +1,6 @@
-//! "Claude the Second" — the built-in assistant. Talks to the Anthropic Messages API over
-//! WinHTTP (already part of Windows, so no TLS/HTTP crates and no async runtime).
-//! The API key is user-supplied (config.json or ANTHROPIC_API_KEY); nothing is bundled.
+//! "Claude the Second" — the built-in assistant. Talks to the Anthropic Messages API, or to
+//! any of several OpenAI-compatible providers, over WinHTTP (part of Windows, so no TLS/HTTP
+//! crates and no async runtime). Keys are user-supplied and stored encrypted (see secret.rs).
 use serde_json::{json, Value};
 use std::ffi::c_void;
 use windows::core::{w, PCWSTR};
@@ -9,6 +9,40 @@ use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 pub const NAME: &str = "Claude the Second";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Api {
+    Anthropic,
+    /// OpenAI Chat Completions shape: `{prefix}/models`, `{prefix}/chat/completions`, Bearer auth.
+    OpenAi,
+}
+
+pub struct Provider {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub host: &'static str,
+    pub prefix: &'static str,
+    pub api: Api,
+    /// Empty = pick one with "Test key" in the app.
+    pub default_model: &'static str,
+    pub env: &'static str,
+    pub key_url: &'static str,
+}
+
+pub const PROVIDERS: &[Provider] = &[
+    Provider { id: "anthropic", name: "Anthropic (Claude)", host: "api.anthropic.com", prefix: "/v1", api: Api::Anthropic, default_model: "claude-opus-5-5", env: "ANTHROPIC_API_KEY", key_url: "console.anthropic.com" },
+    Provider { id: "openai", name: "OpenAI", host: "api.openai.com", prefix: "/v1", api: Api::OpenAi, default_model: "", env: "OPENAI_API_KEY", key_url: "platform.openai.com/api-keys" },
+    Provider { id: "openrouter", name: "OpenRouter", host: "openrouter.ai", prefix: "/api/v1", api: Api::OpenAi, default_model: "", env: "OPENROUTER_API_KEY", key_url: "openrouter.ai/keys" },
+    Provider { id: "gemini", name: "Google Gemini", host: "generativelanguage.googleapis.com", prefix: "/v1beta/openai", api: Api::OpenAi, default_model: "", env: "GEMINI_API_KEY", key_url: "aistudio.google.com/apikey" },
+    Provider { id: "groq", name: "Groq", host: "api.groq.com", prefix: "/openai/v1", api: Api::OpenAi, default_model: "", env: "GROQ_API_KEY", key_url: "console.groq.com/keys" },
+    Provider { id: "mistral", name: "Mistral", host: "api.mistral.ai", prefix: "/v1", api: Api::OpenAi, default_model: "", env: "MISTRAL_API_KEY", key_url: "console.mistral.ai/api-keys" },
+    Provider { id: "xai", name: "xAI (Grok)", host: "api.x.ai", prefix: "/v1", api: Api::OpenAi, default_model: "", env: "XAI_API_KEY", key_url: "console.x.ai" },
+    Provider { id: "deepseek", name: "DeepSeek", host: "api.deepseek.com", prefix: "", api: Api::OpenAi, default_model: "", env: "DEEPSEEK_API_KEY", key_url: "platform.deepseek.com/api_keys" },
+];
+
+pub fn provider(id: &str) -> Option<&'static Provider> {
+    PROVIDERS.iter().find(|p| p.id == id)
+}
 
 #[derive(Clone)]
 pub struct Turn {
@@ -28,20 +62,121 @@ fn system_prompt() -> String {
     )
 }
 
-/// Fire-and-forget: runs on its own thread, posts `Box<Result<String,String>>` to `hwnd`.
-pub fn ask(hwnd: usize, msg: u32, key: String, model: String, history: Vec<Turn>) {
-    let _ = std::thread::Builder::new().name("claude".into()).stack_size(512 * 1024).spawn(move || {
-        let res = call(&key, &model, &history);
-        let p = Box::into_raw(Box::new(res));
-        unsafe {
-            if PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(p as isize)).is_err() {
-                drop(Box::from_raw(p));
-            }
+fn post_back<T: Send + 'static>(hwnd: usize, msg: u32, wp: usize, v: T) {
+    let p = Box::into_raw(Box::new(v));
+    unsafe {
+        if PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(wp), LPARAM(p as isize)).is_err() {
+            drop(Box::from_raw(p));
         }
+    }
+}
+
+/// Fire-and-forget: runs on its own thread, posts `Box<Result<String,String>>` to `hwnd`.
+pub fn ask(hwnd: usize, msg: u32, provider_id: String, key: String, model: String, history: Vec<Turn>) {
+    let _ = std::thread::Builder::new().name("assistant".into()).stack_size(512 * 1024).spawn(move || {
+        let res = match provider(&provider_id) {
+            Some(p) if p.api == Api::Anthropic => call_anthropic(&key, &model, &history),
+            Some(p) => call_openai(p, &key, &model, &history),
+            None => Err("Unknown AI provider — pick one in the app.".into()),
+        };
+        post_back(hwnd, msg, 0, res);
     });
 }
 
-fn call(key: &str, model: &str, history: &[Turn]) -> Result<String, String> {
+/// Result of "Test key": the provider's model ids, or an error message.
+pub struct ModelList {
+    pub provider: String,
+    pub result: Result<Vec<String>, String>,
+}
+
+/// Validates a key by listing models (no tokens are spent). Posts `Box<ModelList>`.
+pub fn list_models(hwnd: usize, msg: u32, provider_id: String, key: String) {
+    let _ = std::thread::Builder::new().name("models".into()).stack_size(512 * 1024).spawn(move || {
+        let result = match provider(&provider_id) {
+            Some(p) => models(p, &key),
+            None => Err("Unknown provider".into()),
+        };
+        post_back(hwnd, msg, 0, ModelList { provider: provider_id, result });
+    });
+}
+
+fn auth_headers(p: &Provider, key: &str) -> String {
+    match p.api {
+        Api::Anthropic => format!("anthropic-version: 2023-06-01\r\nx-api-key: {key}\r\n"),
+        Api::OpenAi => {
+            let mut h = format!("Authorization: Bearer {key}\r\n");
+            if p.id == "openrouter" {
+                h.push_str("X-Title: Dynamic Island\r\n");
+            }
+            h
+        }
+    }
+}
+
+fn http_error(status: u32, v: &Value, p: &Provider) -> String {
+    let m = v["error"]["message"].as_str().or_else(|| v["message"].as_str()).or_else(|| v[0]["error"]["message"].as_str());
+    match status {
+        401 | 403 => format!("{} rejected the key (HTTP {status}). Check it in the app.", p.name),
+        429 => "Rate limited — try again in a moment.".to_string(),
+        _ => format!("{} (HTTP {status})", m.unwrap_or("Request failed")),
+    }
+}
+
+fn models(p: &Provider, key: &str) -> Result<Vec<String>, String> {
+    let path = format!("{}/models", p.prefix);
+    let (status, raw) = request("GET", p.host, &path, &auth_headers(p, key), &[])?;
+    let v: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+    if status != 200 {
+        return Err(http_error(status, &v, p));
+    }
+    Ok(parse_models(&v))
+}
+
+/// `{"data":[{"id":"…"}]}` (Anthropic, OpenAI and compatibles). Gemini prefixes ids with "models/".
+pub fn parse_models(v: &Value) -> Vec<String> {
+    let mut ids: Vec<String> = v["data"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|m| m["id"].as_str()).map(|s| s.trim_start_matches("models/").to_string()).collect())
+        .unwrap_or_default();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+fn call_openai(p: &Provider, key: &str, model: &str, history: &[Turn]) -> Result<String, String> {
+    if model.trim().is_empty() {
+        return Err(format!("Pick a {} model in the app (AI → Test key).", p.name));
+    }
+    let mut messages = vec![json!({"role": "system", "content": system_prompt()})];
+    messages.extend(history.iter().map(|t| json!({"role": if t.user {"user"} else {"assistant"}, "content": t.text})));
+    let body = json!({"model": model, "messages": messages});
+    let headers = format!("content-type: application/json\r\n{}", auth_headers(p, key));
+    let (status, raw) = request("POST", p.host, &format!("{}/chat/completions", p.prefix), &headers, body.to_string().as_bytes())?;
+    let v: Value = serde_json::from_slice(&raw).map_err(|_| format!("Unexpected response (HTTP {status})"))?;
+    if status != 200 {
+        return Err(http_error(status, &v, p));
+    }
+    let text = parse_openai_reply(&v);
+    if text.is_empty() {
+        Err("(no reply)".into())
+    } else {
+        Ok(text)
+    }
+}
+
+/// `choices[0].message.content` as a string, or as a list of text parts.
+pub fn parse_openai_reply(v: &Value) -> String {
+    let c = &v["choices"][0]["message"]["content"];
+    let s = match c {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(""),
+        _ => String::new(),
+    };
+    s.trim().to_string()
+}
+
+fn call_anthropic(key: &str, model: &str, history: &[Turn]) -> Result<String, String> {
+    let p = provider("anthropic").unwrap();
     let messages: Vec<Value> = history
         .iter()
         .map(|t| json!({"role": if t.user {"user"} else {"assistant"}, "content": t.text}))
@@ -53,21 +188,16 @@ fn call(key: &str, model: &str, history: &[Turn]) -> Result<String, String> {
         "output_config": {"effort": "low"},
         "messages": messages,
     });
-    // Opus refusals can be rerouted server-side; other models don't support this.
-    let mut headers = format!("content-type: application/json\r\nanthropic-version: 2023-06-01\r\nx-api-key: {key}\r\n");
-    if model == "claude-opus-5-5" {
+    let mut headers = format!("content-type: application/json\r\n{}", auth_headers(p, key));
+    // Refusals on these models can be rerouted server-side to a model that can answer.
+    if matches!(model, "claude-opus-5-5" | "claude-opus-5" | "claude-fable-5-2" | "claude-fable-5-1" | "claude-sonnet-5-5") {
         body["fallbacks"] = json!("default");
         headers.push_str("anthropic-beta: server-side-fallback-2026-07-01\r\n");
     }
-    let (status, raw) = post("api.anthropic.com", "/v1/messages", &headers, body.to_string().as_bytes())?;
+    let (status, raw) = request("POST", p.host, "/v1/messages", &headers, body.to_string().as_bytes())?;
     let v: Value = serde_json::from_slice(&raw).map_err(|_| format!("Unexpected response (HTTP {status})"))?;
     if status != 200 {
-        let m = v["error"]["message"].as_str().unwrap_or("request failed");
-        return Err(match status {
-            401 => "Invalid API key. Set it with /key sk-ant-… in the prompt box.".to_string(),
-            429 => "Rate limited — try again in a moment.".to_string(),
-            _ => format!("{m} (HTTP {status})"),
-        });
+        return Err(http_error(status, &v, p));
     }
     if v["stop_reason"] == "refusal" {
         return Err("I can't help with that one.".into());
@@ -84,7 +214,8 @@ fn call(key: &str, model: &str, history: &[Turn]) -> Result<String, String> {
     }
 }
 
-fn post(host: &str, path: &str, headers: &str, body: &[u8]) -> Result<(u32, Vec<u8>), String> {
+/// One HTTPS request. Returns (status, body).
+pub fn request(method: &str, host: &str, path: &str, headers: &str, body: &[u8]) -> Result<(u32, Vec<u8>), String> {
     unsafe {
         let session = WinHttpOpen(w!("DynamicIsland/0.1"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
         if session.is_null() {
@@ -95,18 +226,20 @@ fn post(host: &str, path: &str, headers: &str, body: &[u8]) -> Result<(u32, Vec<
         let connect = WinHttpConnect(session, PCWSTR(hostw.as_ptr()), 443, 0);
         let result = (|| -> Result<(u32, Vec<u8>), String> {
             if connect.is_null() {
-                return Err("Can't reach the Anthropic API".into());
+                return Err(format!("Can't reach {host}"));
             }
             let pathw: Vec<u16> = path.encode_utf16().chain([0]).collect();
-            let req = WinHttpOpenRequest(connect, w!("POST"), PCWSTR(pathw.as_ptr()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE);
+            let mw: Vec<u16> = method.encode_utf16().chain([0]).collect();
+            let req = WinHttpOpenRequest(connect, PCWSTR(mw.as_ptr()), PCWSTR(pathw.as_ptr()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE);
             if req.is_null() {
                 return Err("Can't open request".into());
             }
             let r = (|| -> Result<(u32, Vec<u8>), String> {
                 let hw: Vec<u16> = headers.encode_utf16().collect();
-                WinHttpSendRequest(req, Some(&hw), Some(body.as_ptr() as *const c_void), body.len() as u32, body.len() as u32, 0)
+                let bp = if body.is_empty() { None } else { Some(body.as_ptr() as *const c_void) };
+                WinHttpSendRequest(req, Some(&hw), bp, body.len() as u32, body.len() as u32, 0)
                     .map_err(|_| "No internet connection".to_string())?;
-                WinHttpReceiveResponse(req, std::ptr::null_mut()).map_err(|_| "No response from the Anthropic API".to_string())?;
+                WinHttpReceiveResponse(req, std::ptr::null_mut()).map_err(|_| "No response from the server".to_string())?;
                 let mut status: u32 = 0;
                 let mut len = 4u32;
                 WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as *mut c_void), &mut len, std::ptr::null_mut())
@@ -137,5 +270,22 @@ fn post(host: &str, path: &str, headers: &str, body: &[u8]) -> Result<(u32, Vec<
         }
         let _ = WinHttpCloseHandle(session);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn models_parse() {
+        let v: Value = serde_json::from_str(r#"{"data":[{"id":"models/gemini-x"},{"id":"b"},{"id":"a"},{"id":"b"}]}"#).unwrap();
+        assert_eq!(parse_models(&v), vec!["a", "b", "gemini-x"]);
+    }
+    #[test]
+    fn openai_reply_parse() {
+        let v: Value = serde_json::from_str(r#"{"choices":[{"message":{"content":" hi "}}]}"#).unwrap();
+        assert_eq!(parse_openai_reply(&v), "hi");
+        let v: Value = serde_json::from_str(r#"{"choices":[{"message":{"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}}]}"#).unwrap();
+        assert_eq!(parse_openai_reply(&v), "ab");
     }
 }

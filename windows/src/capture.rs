@@ -102,6 +102,20 @@ fn media(title: &str, artist: &str, accent: [f32; 3]) -> MediaState {
 }
 
 pub fn run(a: &mut App, dir: &str) {
+    // The app window's pages, with sample usage data.
+    {
+        let now = crate::usage::now();
+        let w = |l: &str, u: f32, r: i64| crate::usage::Window { label: l.into(), used: u, resets_at: Some(now + r) };
+        let demo = crate::usage::Report {
+            claude: crate::usage::Source { installed: true, plan: "Max".into(), windows: vec![w("5-hour limit", 37.0, 8040), w("Weekly limit", 72.0, 302400), w("Weekly · Opus", 93.0, 302400)], as_of: Some(now), note: String::new() },
+            codex: crate::usage::Source { installed: true, plan: "Plus".into(), windows: vec![w("5-hour limit", 12.0, 3000), w("Weekly limit", 41.0, 400000)], as_of: Some(now - 1500), note: String::new() },
+        };
+        let d = PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&d);
+        for (name, pw, ph, px) in crate::appwin::capture_pages(demo) {
+            write_bmp(&d.join(format!("app_{name}.bmp")), pw, ph, &px);
+        }
+    }
     crate::clock::set_virtual();
     let dir = PathBuf::from(dir);
     let _ = std::fs::create_dir_all(&dir);
