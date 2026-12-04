@@ -83,7 +83,7 @@ jobs:
           foreach ($mat in @('solid', 'glass', 'liquid')) {
             $dir = Join-Path $env:APPDATA 'DynamicIsland'
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            "{ `"material`": `"$mat`", `"open_app_on_launch`": false }" | Set-Content -Encoding ascii (Join-Path $dir 'config.json')
+            "{ `"material`": `"$mat`", `"open_app_on_launch`": false, `"enabled`": true }" | Set-Content -Encoding ascii (Join-Path $dir 'config.json')
             $proc = Start-Process -FilePath $exe -PassThru
             Start-Sleep -Seconds 4
             Shot "$mat-idle"

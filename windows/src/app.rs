@@ -53,6 +53,13 @@ pub const SIZES: [(f32, &str); 4] = [(0.85, "Small"), (1.0, "Medium"), (1.18, "L
 pub const ID_QUIT: usize = 199;
 pub const ID_OPEN_APP: usize = 198;
 
+/// A countdown shown on the island.
+pub struct Timer {
+    pub end: std::time::Instant,
+    pub total: f32,
+    pub label: String,
+}
+
 pub struct MediaState {
     pub title: String,
     pub artist: String,
@@ -91,6 +98,7 @@ enum Kind {
     Vol,
     Bat,
     Note,
+    Timer,
     Listen,
     Type,
     Think,
@@ -156,6 +164,7 @@ pub struct App {
     rest: bool,
     t0: Instant,
     pub suppressed: bool,
+    pub timer: Option<Timer>,
     ac_prev: Option<bool>,
     low_sent: bool,
     shift: (f32, f32),
@@ -211,7 +220,7 @@ impl App {
             media_tx, voice_tx, history: Vec::new(), tts: Tts::new(), vol: None,
             prompt: HWND::default(), edit: HWND::default(),
             animating: true, dirty: true, last: now, last_frame: now, rest: true, t0: now,
-            suppressed: false, ac_prev: None, low_sent: false, shift: (0.0, 0.0), slow_n: 0,
+            suppressed: false, timer: None, ac_prev: None, low_sent: false, shift: (0.0, 0.0), slow_n: 0,
             last_kind: Kind::Idle, prev_box: full, from_voice: false, icon,
         };
         a.retarget();
@@ -250,10 +259,44 @@ impl App {
                 Toast::Notify { .. } => Kind::Note,
             };
         }
+        if self.timer.is_some() && self.cfg.feat_timer && !(self.media.is_some() && self.hover) {
+            return Kind::Timer;
+        }
         if self.media.is_some() {
             return if self.hover { Kind::MediaX } else { Kind::MediaC };
         }
         Kind::Idle
+    }
+
+    /// Seconds left on the timer (0 when done).
+    pub fn timer_left(&self) -> Option<f32> {
+        self.timer.as_ref().map(|t| t.end.saturating_duration_since(crate::clock::now()).as_secs_f32())
+    }
+
+    pub fn start_timer(&mut self, secs: f32, label: &str) {
+        self.timer = Some(Timer { end: crate::clock::now() + Duration::from_secs_f32(secs), total: secs, label: label.into() });
+        self.retarget();
+        self.dirty = true;
+    }
+
+    pub fn cancel_timer(&mut self) {
+        self.timer = None;
+        self.retarget();
+        self.dirty = true;
+    }
+
+    /// Show or hide the island window for the master switch / fullscreen games.
+    pub fn sync_visibility(&mut self) {
+        let sup = !self.cfg.enabled || (self.cfg.hide_in_games && sys::game_fullscreen());
+        if sup != self.suppressed {
+            self.suppressed = sup;
+            unsafe {
+                let _ = ShowWindow(self.hwnd, if sup { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            }
+            self.prev_box = RECT { left: 0, top: 0, right: self.r.wpx, bottom: self.r.hpx };
+            self.animating = true;
+            self.dirty = true;
+        }
     }
 
     /// (width, height, corner radius) in DIPs for each state.
@@ -267,6 +310,7 @@ impl App {
             Kind::MediaX => (408.0, 134.0, if notch { 30.0 } else { 36.0 }),
             Kind::Vol | Kind::Bat => (264.0, 46.0, 23.0),
             Kind::Note => (372.0, 72.0, if notch { 26.0 } else { 32.0 }),
+            Kind::Timer => (if notch { 252.0 } else { 236.0 }, 36.0, 18.0),
             Kind::Listen | Kind::Think => (244.0, 52.0, 26.0),
             Kind::Type => (392.0, 52.0, 26.0),
             Kind::Reply => {
@@ -395,6 +439,14 @@ impl App {
     }
 
     pub fn show_toast(&mut self, t: Toast, secs: f32) {
+        let allowed = match &t {
+            Toast::Volume { .. } => self.cfg.feat_volume,
+            Toast::Battery { .. } => self.cfg.feat_battery,
+            Toast::Notify { .. } => self.cfg.feat_notify,
+        };
+        if !allowed {
+            return;
+        }
         let until = crate::clock::now() + Duration::from_secs_f32(secs);
         self.toast = Some((t, until));
         self.arm_expiry();
@@ -440,6 +492,13 @@ impl App {
     }
 
     pub fn apply_cfg(&mut self) {
+        if !self.cfg.feat_media && self.media.is_some() {
+            self.media = None;
+        }
+        if !self.cfg.feat_timer {
+            self.timer = None;
+        }
+        self.sync_visibility();
         self.ensure_material_buffers();
         self.theme = theme_for(&self.cfg);
         self.retarget();
@@ -465,6 +524,12 @@ impl App {
 
     // ---------- inputs from other subsystems ----------
     pub fn on_media(&mut self, s: Snapshot) {
+        if !self.cfg.feat_media {
+            if self.media.is_some() {
+                self.media_gone();
+            }
+            return;
+        }
         if !s.active {
             // Players often report "no session" for a moment around play/pause or a track
             // change. Wait before collapsing so the island doesn't flicker shut and reopen.
@@ -538,13 +603,17 @@ impl App {
             // Re-assert top-most (full-screen apps can steal it) – cheap, no activation.
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
-        let sup = self.cfg.hide_in_games && sys::game_fullscreen();
-        if sup != self.suppressed {
-            self.suppressed = sup;
-            unsafe {
-                let _ = ShowWindow(self.hwnd, if sup { SW_HIDE } else { SW_SHOWNOACTIVATE });
+        self.sync_visibility();
+        if let Some(left) = self.timer_left() {
+            if left <= 0.0 {
+                let label = self.timer.take().map(|t| t.label).unwrap_or_default();
+                unsafe {
+                    let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
+                }
+                self.show_toast(Toast::Notify { title: if label.is_empty() { "Timer".into() } else { label }, body: "Time's up.".into() }, 6.0);
+            } else {
+                self.dirty = true;
             }
-            self.dirty = true;
         }
         if let Some(p) = sys::power() {
             if let Some(prev) = self.ac_prev {
@@ -788,6 +857,32 @@ impl App {
         let cy = h / 2.0;
         match kind {
             Kind::Idle => {} // plain pill
+            Kind::Timer => {
+                if let (Some(tm), Some(left)) = (&self.timer, self.timer_left()) {
+                    let orange: Rgb = [1.0, 0.62, 0.04];
+                    // Progress ring: a dim track and a bright arc that drains as time passes.
+                    let (cx, rr) = (20.0, 9.0);
+                    r.fill_ellipse(cx, cy, rr + 1.6, orange, 0.25);
+                    r.fill_ellipse(cx, cy, rr - 1.6, [0.0; 3], 1.0);
+                    let frac = (left / tm.total.max(1.0)).clamp(0.0, 1.0);
+                    let n = (48.0 * frac).ceil() as usize;
+                    if n > 0 {
+                        let mut pts = vec![(cx, cy)];
+                        for i in 0..=n {
+                            let a = -std::f32::consts::FRAC_PI_2 + (i as f32 / 48.0) * std::f32::consts::TAU;
+                            pts.push((cx + (rr + 1.6) * a.cos(), cy + (rr + 1.6) * a.sin()));
+                        }
+                        r.fill_poly(&pts, orange, 1.0);
+                        r.fill_ellipse(cx, cy, rr - 1.6, [0.0; 3], 1.0);
+                    }
+                    let label = if tm.label.is_empty() { "Timer" } else { &tm.label };
+                    r.text(label, &r.f_sub, 38.0, cy - 9.5, w - 120.0, 19.0, txt, 0.9);
+                    let s = left.ceil() as u32;
+                    let t = if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) };
+                    let tw = r.text_width(&t, &r.f_title);
+                    r.text(&t, &r.f_title, w - 16.0 - tw, cy - 10.5, tw + 2.0, 21.0, orange, 1.0);
+                }
+            }
             Kind::MediaC => self.draw_media_compact(w, h, accent, accent2, txt, t),
             Kind::MediaX => self.draw_media_expanded(w, h, accent, accent2, txt, sub, t),
             Kind::Vol => {

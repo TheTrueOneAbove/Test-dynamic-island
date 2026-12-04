@@ -118,7 +118,8 @@ fn main() {
         sys::tray(hwnd, WM_TRAY, icon, "Dynamic Island", true);
         let _ = RegisterHotKey(Some(hwnd), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32);
         SetTimer(Some(hwnd), T_SLOW, 1000, None);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        a.suppressed = true; // shown by sync_visibility once enabled
+        a.sync_visibility();
         if a.cfg.voice {
             let _ = a.voice_tx.send(voice::VoiceCmd::Enable);
         }
@@ -127,7 +128,7 @@ fn main() {
         if sys::autostart_enabled() {
             sys::set_autostart(true);
         }
-        if !background && a.cfg.open_app_on_launch {
+        if !background && (a.cfg.open_app_on_launch || !a.cfg.enabled) {
             appwin::open(None);
         }
 
@@ -517,7 +518,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             _ => {}
         },
-        WM_HOTKEY => open_prompt(),
+        WM_HOTKEY => {
+            if a.cfg.enabled && a.cfg.feat_assistant {
+                open_prompt();
+            } else {
+                appwin::open(Some(appwin::PAGE_HOME));
+            }
+        }
         WM_OPEN_APP => appwin::open(None),
         WM_MEDIA => {
             let s = Box::from_raw(lp.0 as *mut media::Snapshot);

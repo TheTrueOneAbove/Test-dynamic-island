@@ -41,6 +41,17 @@ pub struct Config {
     pub usage: bool,
     /// The settings app opens on launch (not when started with Windows).
     pub open_app_on_launch: bool,
+    /// Master switch: the island stays off until it's turned on in the app.
+    pub enabled: bool,
+    /// Individual features.
+    pub feat_media: bool,
+    pub feat_notify: bool,
+    pub feat_volume: bool,
+    pub feat_battery: bool,
+    pub feat_assistant: bool,
+    pub feat_timer: bool,
+    /// Last custom timer length in minutes.
+    pub timer_minutes: u32,
     pub scale: f32,
     /// "solid", "glass" (translucent tint) or "liquid" (true liquid glass: the live background,
     /// blurred, saturated and lensed, behind a thin tint with specular rim light).
@@ -74,6 +85,14 @@ impl Default for Config {
             models: BTreeMap::new(),
             usage: false,
             open_app_on_launch: true,
+            enabled: false,
+            feat_media: true,
+            feat_notify: true,
+            feat_volume: true,
+            feat_battery: true,
+            feat_assistant: true,
+            feat_timer: true,
+            timer_minutes: 25,
             scale: 1.0,
             material: "solid".into(),
             reduce_motion: false,
