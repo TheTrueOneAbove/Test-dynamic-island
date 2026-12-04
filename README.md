@@ -15,6 +15,15 @@ android/   Kotlin companion app (≈40 KB release APK, zero dependencies)
 > Expect to tweak visuals/edge cases on first run; open an issue with a screenshot. See
 > [What is and isn't verified](#what-is-and-isnt-verified).
 
+## Download
+
+| Platform | File |
+|---|---|
+| Windows 10/11 (64-bit) | [**DynamicIsland.exe**](https://github.com/TheTrueOneAbove/Test-dynamic-island/releases/latest/download/DynamicIsland.exe) |
+| Android 8+ | [**DynamicIslandCompanion.apk**](https://github.com/TheTrueOneAbove/Test-dynamic-island/releases/latest/download/DynamicIslandCompanion.apk) |
+
+All releases: [Releases page](https://github.com/TheTrueOneAbove/Test-dynamic-island/releases). Windows may show a SmartScreen warning because the exe is unsigned; Android asks you to allow installing from your browser/files app.
+
 ## Windows app
 
 | | |
@@ -29,7 +38,7 @@ android/   Kotlin companion app (≈40 KB release APK, zero dependencies)
 | **Claude the Second** | Built-in assistant. `Ctrl+Alt+Space` (or click the idle island / tray icon) → type. Optional voice: say **"Hey Claude"**. |
 
 ### Run it
-1. Download `DynamicIsland.exe` from the latest [Actions run / release](../../actions) and run it. A tray icon appears; right-click it (or right-click the island) for all settings.
+1. Download `DynamicIsland.exe` (link above) and run it. A tray icon appears; right-click it (or right-click the island) for all settings.
 2. Settings live in `%APPDATA%\DynamicIsland\config.json` (tray → *Open settings file*).
 
 ### Tray menu
@@ -54,7 +63,7 @@ RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --target x86_64-
 
 Over the camera cut-out (or top-centre if there's none): animated pill/notch, **media & video** (YouTube, Spotify, Netflix… any media session) with controls and progress, **notifications** (tap to open; calls stay longer), charger/low-battery toasts, the same themes, **OLED** mode, album-art tint. No AI assistant on the phone (PC-only, as requested).
 
-1. Install `DynamicIslandCompanion.apk` (CI artifact; it's debug-signed so it installs directly).
+1. Install `DynamicIslandCompanion.apk` (link above; it's debug-signed so it installs directly).
 2. Open the app → grant **Display over other apps** and **Notification access** → pick a style → *Preview*.
 
 It hosts the overlay inside a `NotificationListenerService`, so one grant gives it notifications *and* media sessions, with no foreground-service notification. Zero third-party libraries.
