@@ -11,8 +11,8 @@ android {
         applicationId = "com.dynamicisland.companion"
         minSdk = 26 // TYPE_APPLICATION_OVERLAY
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     buildTypes {
@@ -29,6 +29,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+}
+
+dependencies {
 }
 
 // Deliberately zero third-party dependencies: no AndroidX, no Compose. Smallest APK / RAM.

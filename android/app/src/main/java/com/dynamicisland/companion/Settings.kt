@@ -42,6 +42,17 @@ class Settings(ctx: Context) {
     var hideLandscape: Boolean
         get() = sp.getBoolean("hidel", true)
         set(v) = sp.edit().putBoolean("hidel", v).apply()
+    var enabled: Boolean
+        get() = sp.getBoolean("enabled", false)
+        set(v) = sp.edit().putBoolean("enabled", v).apply()
+    /** User size multiplier (0.8 – 1.3). */
+    var scale: Float
+        get() = sp.getFloat("scale", 1f)
+        set(v) = sp.edit().putFloat("scale", v).apply()
+    /** Vertical nudge in dp for devices where auto-placement is off. */
+    var offsetY: Int
+        get() = sp.getInt("offy", 0)
+        set(v) = sp.edit().putInt("offy", v).apply()
     var theme: String
         get() = sp.getString("theme", "Aurora") ?: "Aurora"
         set(v) = sp.edit().putString("theme", v).apply()
