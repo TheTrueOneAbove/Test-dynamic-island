@@ -87,10 +87,6 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
     private val frame = Choreographer.FrameCallback { onFrame(it) }
     private val expire = Runnable { tick() }
 
-    init {
-        applySettings()
-        retarget()
-    }
 
     // ---------- public state ----------
     private fun applyScale() {
@@ -495,5 +491,10 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
         removeCallbacks(expire)
         Choreographer.getInstance().removeFrameCallback(frame)
         animating = false
+    }
+
+    init {
+        applySettings()
+        retarget()
     }
 }

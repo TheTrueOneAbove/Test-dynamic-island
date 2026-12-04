@@ -11,8 +11,8 @@ android {
         applicationId = "com.dynamicisland.companion"
         minSdk = 26 // TYPE_APPLICATION_OVERLAY
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.1"
     }
 
     buildTypes {
@@ -35,3 +35,4 @@ dependencies {
 }
 
 // Deliberately zero third-party dependencies: no AndroidX, no Compose. Smallest APK / RAM.
+
