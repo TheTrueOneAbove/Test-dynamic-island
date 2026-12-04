@@ -614,7 +614,7 @@ impl App {
         let accent = art_accent.unwrap_or(th.accent);
         let accent2 = art_accent.map(|a| lerp(a, th.accent2, 0.5)).unwrap_or(th.accent2);
         let txt: Rgb = if oled { [0.82; 3] } else { [0.97; 3] };
-        let sub: Rgb = if oled { [0.52; 3] } else { [0.66; 3] };
+        let sub: Rgb = if oled { [0.52; 3] } else if glass || liquid { [0.84; 3] } else { [0.66; 3] };
         let t = crate::clock::since(self.t0).as_secs_f32();
 
         // 1) Live content into the incoming layer, laid out at its final size.
@@ -649,8 +649,8 @@ impl App {
                     // True liquid glass: the live background, blurred + saturated and magnified
                     // a little (lensing), then a thin tint, a sheen, and a specular rim.
                     let bb = D2D_RECT_F { left: ix, top: iy, right: ix + w, bottom: iy + h };
-                    r.fill_backdrop(&g, ix + w / 2.0, iy + h / 2.0, 1.07, 9.0, bb);
-                    r.fill_shape_grad(&g, &[(0.0, bg_top, 0.22 + 0.10 * act), (1.0, bg_bot, 0.34 + 0.12 * act)], iy, iy + h);
+                    r.fill_backdrop(&g, ix + w / 2.0, iy + h / 2.0, 1.07, 12.0, bb);
+                    r.fill_shape_grad(&g, &[(0.0, bg_top, 0.30 + 0.16 * act), (1.0, bg_bot, 0.42 + 0.18 * act)], iy, iy + h);
                     r.fill_shape_grad(&g, &[(0.0, [1.0; 3], 0.20), (0.30, [1.0; 3], 0.05), (0.55, [1.0; 3], 0.0)], iy, iy + h);
                     r.stroke_shape_grad(&g, &[(0.0, [1.0; 3], 0.75), (0.35, [1.0; 3], 0.12), (0.8, [1.0; 3], 0.10), (1.0, [1.0; 3], 0.45)], iy, iy + h, 1.3);
                 } else if glass {
