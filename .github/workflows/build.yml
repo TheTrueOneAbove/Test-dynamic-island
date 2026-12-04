@@ -47,7 +47,7 @@ jobs:
           $p = Start-Process -FilePath target/release/dynamic-island.exe -ArgumentList '--capture', '../capture' -PassThru -Wait
           "capture exit code: $($p.ExitCode); frames: $((Get-ChildItem ../capture -Filter *.bmp).Count)"
       - name: Live desktop screenshot
-        shell: pwsh
+        shell: powershell
         continue-on-error: true
         run: |
           Add-Type -AssemblyName System.Drawing, System.Windows.Forms
