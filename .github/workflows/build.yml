@@ -58,6 +58,14 @@ jobs:
             [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
             [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h, IntPtr dc);
             [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, int op);
+            [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, int flags, IntPtr extra);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+            public static void Hotkey() { // Ctrl+Alt+Space
+              keybd_event(0x11, 0, 0, IntPtr.Zero); keybd_event(0x12, 0, 0, IntPtr.Zero); keybd_event(0x20, 0, 0, IntPtr.Zero);
+              keybd_event(0x20, 0, 2, IntPtr.Zero); keybd_event(0x12, 0, 2, IntPtr.Zero); keybd_event(0x11, 0, 2, IntPtr.Zero);
+            }
+            public static int ForegroundPid() { int pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return pid; }
             public static Bitmap Top(int w, int h) {
               var bmp = new Bitmap(w, h); var g = Graphics.FromImage(bmp); var dst = g.GetHdc(); var src = GetDC(IntPtr.Zero);
               BitBlt(dst, 0, 0, w, h, src, 0, 0, 0x00CC0020 | 0x40000000); // SRCCOPY | CAPTUREBLT
@@ -74,9 +82,26 @@ jobs:
             $dir = Join-Path $env:APPDATA 'DynamicIsland'
             New-Item -ItemType Directory -Force -Path $dir | Out-Null
             "{ `"material`": `"$mat`" }" | Set-Content -Encoding ascii (Join-Path $dir 'config.json')
-            Start-Process -FilePath $exe
+            $proc = Start-Process -FilePath $exe -PassThru
             Start-Sleep -Seconds 4
             Shot "$mat-idle"
+            # Idle cost: CPU (% of one core) and working set after settling.
+            $proc.Refresh(); $c0 = $proc.TotalProcessorTime.TotalMilliseconds
+            Start-Sleep -Seconds 10
+            $proc.Refresh(); $c1 = $proc.TotalProcessorTime.TotalMilliseconds
+            $line = "{0,-7} idle: cpu {1:N2}% of one core, working set {2:N1} MB, private {3:N1} MB" -f $mat, (($c1 - $c0) / 100.0), ($proc.WorkingSet64 / 1MB), ($proc.PrivateMemorySize64 / 1MB)
+            $line; Add-Content ../capture/metrics.txt $line
+            # Ask box: hotkey, type, verify keyboard focus landed in the island's process.
+            [Grab]::Hotkey()
+            Start-Sleep -Milliseconds 700
+            $fg = [Grab]::ForegroundPid()
+            [System.Windows.Forms.SendKeys]::SendWait("hello island")
+            Start-Sleep -Milliseconds 700
+            Shot "$mat-typing"
+            $line = "{0,-7} ask box: foreground pid {1} (island pid {2}) -> {3}" -f $mat, $fg, $proc.Id, ($(if ($fg -eq $proc.Id) { 'OK' } else { 'NOT FOCUSED' }))
+            $line; Add-Content ../capture/metrics.txt $line
+            [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+            Start-Sleep -Milliseconds 600
             Start-Process -FilePath $exe -ArgumentList '--notify', 'Alex', '"Are we still on for tonight?"' -Wait
             Start-Sleep -Milliseconds 900
             Shot "$mat-notify"
@@ -113,6 +138,7 @@ jobs:
             $gr.Dispose(); $sheet.Dispose()
           }
           Copy-Item ../capture/desktop_*.png ../sheets/ -ErrorAction SilentlyContinue
+          Copy-Item ../capture/metrics.txt ../sheets/ -ErrorAction SilentlyContinue
           cd ../sheets
           git init -q; git config user.name ci; git config user.email ci@localhost
           git checkout -q -b ci-capture; git add -A; git commit -qm "capture ${{ github.sha }}"

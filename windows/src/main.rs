@@ -208,7 +208,7 @@ pub fn open_prompt() {
     }
 }
 
-fn close_prompt() {
+pub fn close_prompt() {
     unsafe {
         let Some(a) = app() else { return };
         if !a.prompt.is_invalid() {
