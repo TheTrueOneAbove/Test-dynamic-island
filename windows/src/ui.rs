@@ -37,6 +37,14 @@ pub struct Renderer {
     blur: Option<ID2D1Effect>,
     layers: [ID2D1BitmapRenderTarget; 2],
     mask: ID2D1Layer,
+    // Liquid glass: what's behind the island, blurred, saturated and slightly magnified.
+    backdrop: Option<ID2D1Bitmap>,
+    grab_dc: HDC,
+    grab_bmp: HBITMAP,
+    grab_old: HGDIOBJ,
+    grab_bits: *mut u8,
+    sat: Option<ID2D1Effect>,
+    glass_blur: Option<ID2D1Effect>,
     mem: HDC,
     dib: HBITMAP,
     old: HGDIOBJ,
@@ -135,6 +143,45 @@ impl Renderer {
                 Some(e)
             });
 
+            // Second, independent blur + saturation chain for the glass backdrop.
+            let (glass_blur, sat) = match &dc {
+                Some(dc) => {
+                    let gb = dc.CreateEffect(&CLSID_D2D1GaussianBlur).ok();
+                    let st = dc.CreateEffect(&CLSID_D2D1Saturation).ok();
+                    if let (Some(gb), Some(st)) = (&gb, &st) {
+                        let opt = D2D1_GAUSSIANBLUR_OPTIMIZATION_SPEED.0 as u32;
+                        let _ = gb.SetValue(D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &opt.to_le_bytes());
+                        let border = D2D1_BORDER_MODE_HARD.0 as u32;
+                        let _ = gb.SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &border.to_le_bytes());
+                        let _ = gb.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &12.0f32.to_le_bytes());
+                        let _ = st.SetValue(D2D1_SATURATION_PROP_SATURATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &1.7f32.to_le_bytes());
+                        if let Ok(o) = gb.GetOutput() {
+                            st.SetInput(0, &o, true);
+                        }
+                    }
+                    (gb, st)
+                }
+                None => (None, None),
+            };
+            // Window-sized, opaque backdrop bitmap (alpha ignored) at the window's DPI, so it
+            // lines up 1:1 with the island in DIPs.
+            let backdrop = rt
+                .CreateBitmap(
+                    D2D_SIZE_U { width: wpx as u32, height: hpx as u32 },
+                    None,
+                    0,
+                    &D2D1_BITMAP_PROPERTIES {
+                        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                        dpiX: 96.0 * scale,
+                        dpiY: 96.0 * scale,
+                    },
+                )
+                .ok();
+            let grab_dc = CreateCompatibleDC(None);
+            let mut gbits = std::ptr::null_mut();
+            let grab_bmp = CreateDIBSection(Some(grab_dc), &bmi, DIB_RGB_COLORS, &mut gbits, None, 0)?;
+            let grab_old = SelectObject(grab_dc, grab_bmp.into());
+
             let display = if has_family(&dw, w!("Segoe UI Variable Display")) { w!("Segoe UI Variable Display") } else { w!("Segoe UI") };
             let textf = if has_family(&dw, w!("Segoe UI Variable Text")) { w!("Segoe UI Variable Text") } else { w!("Segoe UI") };
             let icons = if has_family(&dw, w!("Segoe Fluent Icons")) { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") };
@@ -164,7 +211,8 @@ impl Renderer {
             }
 
             Ok(Renderer {
-                dw, rt, cur: RefCell::new(main.clone()), main, d2d, dc, blur, layers, mask, mem, dib, old,
+                dw, rt, cur: RefCell::new(main.clone()), main, d2d, dc, blur, layers, mask, backdrop, grab_dc, grab_bmp, grab_old,
+                grab_bits: gbits as *mut u8, sat, glass_blur, mem, dib, old,
                 bits: bits as *mut u8, brush, scale, wpx, hpx,
                 dirty: RefCell::new(RECT { left: 0, top: 0, right: wpx, bottom: hpx }),
                 f_title, f_sub, f_small, f_body, f_big, f_icon, f_icon_l,
@@ -307,6 +355,89 @@ impl Renderer {
         }
     }
 
+    // ---------- liquid glass ----------
+    pub fn can_glass(&self) -> bool {
+        self.backdrop.is_some() && self.sat.is_some()
+    }
+
+    /// Copy what's on screen behind `r` (window pixels; the window's top-left is at screen
+    /// `(sx, sy)`) into the backdrop. Plain BitBlt without CAPTUREBLT skips layered windows,
+    /// so the island itself is never captured.
+    pub fn grab_backdrop(&self, sx: i32, sy: i32, r: RECT) {
+        let Some(bd) = &self.backdrop else { return };
+        let r = RECT { left: r.left.clamp(0, self.wpx), top: r.top.clamp(0, self.hpx), right: r.right.clamp(0, self.wpx), bottom: r.bottom.clamp(0, self.hpx) };
+        if r.right <= r.left || r.bottom <= r.top {
+            return;
+        }
+        unsafe {
+            let screen = GetDC(None);
+            let _ = BitBlt(self.grab_dc, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(screen), sx + r.left, sy + r.top, SRCCOPY);
+            ReleaseDC(None, screen);
+            let _ = GdiFlush();
+            let pitch = (self.wpx * 4) as u32;
+            let src = self.grab_bits.add((r.top * self.wpx * 4 + r.left * 4) as usize);
+            let dst = D2D_RECT_U { left: r.left as u32, top: r.top as u32, right: r.right as u32, bottom: r.bottom as u32 };
+            let _ = bd.CopyFromMemory(Some(&dst), src as *const _, pitch);
+        }
+    }
+
+    /// Load a whole synthetic backdrop (window-sized BGRA), used by `--capture`.
+    pub fn set_backdrop_pixels(&self, px: &[u8]) {
+        if let Some(bd) = &self.backdrop {
+            unsafe {
+                let _ = bd.CopyFromMemory(None, px.as_ptr() as *const _, (self.wpx * 4) as u32);
+            }
+        }
+    }
+
+    /// Fill the island with the blurred, saturated backdrop, magnified by `lens` about the
+    /// island's centre (cx, cy) so the edges bend the background like a thick glass lens.
+    pub fn fill_backdrop(&self, mask: &ID2D1PathGeometry, cx: f32, cy: f32, lens: f32, blur: f32, bbox: D2D_RECT_F) {
+        let (Some(dc), Some(bd), Some(gb), Some(st)) = (&self.dc, &self.backdrop, &self.glass_blur, &self.sat) else { return };
+        unsafe {
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: bbox,
+                geometricMask: ManuallyDrop::new(mask.cast::<ID2D1Geometry>().ok()),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: IDENTITY,
+                opacity: 1.0,
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+            };
+            self.rt.PushLayer(&params, &self.mask);
+            gb.SetInput(0, bd, true);
+            let _ = gb.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &blur.to_le_bytes());
+            if let Ok(img) = st.GetOutput() {
+                let m = Matrix3x2 { m11: lens, m12: 0.0, m21: 0.0, m22: lens, m31: cx - cx * lens, m32: cy - cy * lens };
+                dc.SetTransform(&m);
+                // Only compute the region we need (the island's box, pre-magnification).
+                let src = D2D_RECT_F {
+                    left: cx + (bbox.left - cx) / lens - 24.0,
+                    top: cy + (bbox.top - cy) / lens - 24.0,
+                    right: cx + (bbox.right - cx) / lens + 24.0,
+                    bottom: cy + (bbox.bottom - cy) / lens + 24.0,
+                };
+                dc.DrawImage(&img, Some(&pt(src.left, src.top)), Some(&src), D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+                dc.SetTransform(&IDENTITY);
+            }
+            gb.SetInput(0, None, true);
+            self.rt.PopLayer();
+            let mut p = params;
+            ManuallyDrop::drop(&mut p.geometricMask);
+        }
+    }
+
+    /// Width of a single line of text in DIPs.
+    pub fn text_width(&self, s: &str, f: &IDWriteTextFormat) -> f32 {
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            let Ok(l) = self.dw.CreateTextLayout(&wide, f, 4000.0, 100.0) else { return 0.0 };
+            let mut m = DWRITE_TEXT_METRICS::default();
+            let _ = l.GetMetrics(&mut m);
+            m.widthIncludingTrailingWhitespace
+        }
+    }
+
     // ---------- primitives (draw into the current target: main or a layer) ----------
     fn b(&self, c: Rgb, a: f32) -> &ID2D1SolidColorBrush {
         unsafe { self.brush.SetColor(&col(c, a)) };
@@ -361,6 +492,14 @@ impl Renderer {
         let s = ch.to_string();
         let f = if size > 19.0 { &self.f_icon_l } else { &self.f_icon };
         self.text(&s, f, x, y, w, h, c, a);
+    }
+
+    pub fn clip(&self, x: f32, y: f32, w: f32, h: f32) {
+        unsafe { self.t().PushAxisAlignedClip(&rect(x, y, w, h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+    }
+
+    pub fn unclip(&self) {
+        unsafe { self.t().PopAxisAlignedClip() };
     }
 
     /// Wrapped text height in DIPs for a given width (used to size the reply card).
@@ -501,6 +640,9 @@ impl Renderer {
 impl Drop for Renderer {
     fn drop(&mut self) {
         unsafe {
+            SelectObject(self.grab_dc, self.grab_old);
+            let _ = DeleteObject(self.grab_bmp.into());
+            let _ = DeleteDC(self.grab_dc);
             SelectObject(self.mem, self.old);
             let _ = DeleteObject(self.dib.into());
             let _ = DeleteDC(self.mem);

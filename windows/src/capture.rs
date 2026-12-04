@@ -8,6 +8,41 @@ use std::time::Duration;
 
 const DT: Duration = Duration::from_nanos(16_666_667);
 
+/// A busy, colourful "wallpaper" so glass blur/lensing is visible in the frames.
+fn bg(x: i32, y: i32, w: i32, h: i32) -> [f32; 3] {
+    let fx = x as f32 / w as f32;
+    let fy = y as f32 / h as f32;
+    let mut c = [150.0 + 80.0 * fx, 120.0 + 60.0 * fy, 200.0 - 90.0 * fx]; // B, G, R
+    // vertical stripes
+    if (x / 14) % 2 == 0 {
+        c = [c[0] * 0.82, c[1] * 0.9, c[2] * 1.0];
+    }
+    // a few bright blobs
+    for (cx, cy, r, col) in [(0.30f32, 0.12f32, 0.10f32, [40.0f32, 200.0, 255.0]), (0.62, 0.20, 0.08, [255.0, 120.0, 60.0]), (0.48, 0.05, 0.05, [90.0, 255.0, 140.0])] {
+        let dx = fx - cx;
+        let dy = (fy - cy) * h as f32 / w as f32;
+        if (dx * dx + dy * dy).sqrt() < r {
+            c = col;
+        }
+    }
+    c
+}
+
+pub fn backdrop_pixels(w: i32, h: i32) -> Vec<u8> {
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let c = bg(x, y, w, h);
+            let i = ((y * w + x) * 4) as usize;
+            px[i] = c[0] as u8;
+            px[i + 1] = c[1] as u8;
+            px[i + 2] = c[2] as u8;
+            px[i + 3] = 255;
+        }
+    }
+    px
+}
+
 fn write_bmp(path: &Path, w: i32, h: i32, px: &[u8]) {
     // Composite premultiplied BGRA over a gradient "wallpaper", output 24-bit bottom-up BMP.
     let row = ((w * 3 + 3) / 4 * 4) as usize;
@@ -17,9 +52,7 @@ fn write_bmp(path: &Path, w: i32, h: i32, px: &[u8]) {
         for x in 0..w {
             let i = ((y * w + x) * 4) as usize;
             let (b, g, r, a) = (px[i] as f32, px[i + 1] as f32, px[i + 2] as f32, px[i + 3] as f32 / 255.0);
-            let fx = x as f32 / w as f32;
-            let fy = y as f32 / h as f32;
-            let bg = [150.0 + 80.0 * fx, 120.0 + 60.0 * fy, 200.0 - 90.0 * fx];
+            let bg = bg(x, y, w, h);
             let o = (x * 3) as usize;
             dst[o] = (b + bg[0] * (1.0 - a)).min(255.0) as u8;
             dst[o + 1] = (g + bg[1] * (1.0 - a)).min(255.0) as u8;
@@ -60,10 +93,19 @@ fn fake_art() -> Vec<u8> {
     px
 }
 
+fn media(title: &str, artist: &str, accent: [f32; 3]) -> MediaState {
+    MediaState {
+        title: title.into(), artist: artist.into(), app: "Spotify.exe".into(),
+        playing: true, pos: 42.0, dur: 200.0, at: crate::clock::now(), key: title.into(),
+        art_px: fake_art(), art: None, accent: Some(accent),
+    }
+}
+
 pub fn run(a: &mut App, dir: &str) {
     crate::clock::set_virtual();
     let dir = PathBuf::from(dir);
     let _ = std::fs::create_dir_all(&dir);
+    a.r.set_backdrop_pixels(&backdrop_pixels(a.r.wpx, a.r.hpx));
     let mut n = 0u32;
     let mut shoot = |a: &mut App, label: &str, frames: u32| {
         for _ in 0..frames {
@@ -75,49 +117,72 @@ pub fn run(a: &mut App, dir: &str) {
             n += 1;
         }
     };
-    shoot(a, "idle", 30);
-    a.media = Some(MediaState {
-        title: "Blinding Lights".into(), artist: "The Weeknd".into(), app: "Spotify.exe".into(),
-        playing: true, pos: 42.0, dur: 200.0, at: crate::clock::now(), key: "k".into(),
-        art_px: fake_art(), art: None, accent: Some([1.0, 0.36, 0.45]),
-    });
+    // 1) Solid. Idle is a plain black pill.
+    shoot(a, "idle", 20);
+    a.media = Some(media("Blinding Lights", "The Weeknd", [1.0, 0.36, 0.45]));
     a.retarget();
-    shoot(a, "media", 50);
+    shoot(a, "media", 40);
     a.set_hover(true);
-    shoot(a, "expand", 50);
+    shoot(a, "expand", 44);
     a.set_hover(false);
-    shoot(a, "collapse", 45);
-    a.show_toast(Toast::Notify { title: "Alex".into(), body: "Are we still on for tonight?".into() }, 1.2);
-    shoot(a, "notify", 50);
+    shoot(a, "collapse", 36);
+    a.show_toast(Toast::Notify { title: "Alex".into(), body: "Are we still on for tonight?".into() }, 1.0);
+    shoot(a, "notify", 44);
     a.expire_now();
-    shoot(a, "back", 40);
-    a.show_toast(Toast::Volume { level: 0.62, muted: false }, 0.6);
-    shoot(a, "volume", 50);
+    a.show_toast(Toast::Volume { level: 0.62, muted: false }, 0.5);
+    shoot(a, "volume", 40);
     a.expire_now();
+    a.media = None;
+    a.set_cl(Cl::Typing(String::new()), None);
+    shoot(a, "type", 30);
+    a.set_typing("What year did Blinding Lights come out?".into());
+    shoot(a, "typed", 16);
     a.set_cl(Cl::Thinking, None);
-    shoot(a, "think", 50);
-    a.reply("Sure — the Weeknd's 'Blinding Lights' came out in November 2019 and spent a record 90 weeks on the Billboard Hot 100.".into(), false);
-    shoot(a, "reply", 60);
+    shoot(a, "think", 36);
+    a.reply("Blinding Lights came out in November 2019 and spent a record 90 weeks on the Billboard Hot 100.".into(), false);
+    shoot(a, "reply", 50);
     a.set_cl(Cl::Off, None);
+    shoot(a, "end", 36);
+
+    // 2) Hidden until something happens: nothing on screen, then it grows in.
+    a.cfg.idle_visible = false;
+    a.restyle();
+    shoot(a, "hidden", 36);
+    a.media = Some(media("Midnight City", "M83", [0.45, 0.55, 1.0]));
+    a.retarget();
+    shoot(a, "appear", 40);
     a.media = None;
     a.retarget();
-    shoot(a, "end", 45);
-    // Same media expand in the glass material and in notch + OLED.
+    shoot(a, "vanish", 36);
+    a.cfg.idle_visible = true;
+
+    // 3) Liquid glass over a busy background, every state.
+    a.cfg.material = "liquid".into();
+    a.restyle();
+    shoot(a, "liquid", 24);
+    a.media = Some(media("Midnight City", "M83", [0.45, 0.55, 1.0]));
+    a.retarget();
+    shoot(a, "liqmedia", 30);
+    a.set_hover(true);
+    shoot(a, "liqexpand", 40);
+    a.set_hover(false);
+    a.media = None;
+    a.show_toast(Toast::Notify { title: "Mom".into(), body: "Call me when you can".into() }, 0.8);
+    shoot(a, "liqnotify", 40);
+    a.expire_now();
+    a.set_cl(Cl::Typing("Hey Claude, what's on my calendar?".into()), None);
+    shoot(a, "liqtype", 36);
+    a.set_cl(Cl::Off, None);
+
+    // 4) Glass (tint), notch + OLED.
     a.cfg.material = "glass".into();
     a.restyle();
-    a.media = Some(MediaState {
-        title: "Midnight City".into(), artist: "M83".into(), app: "Spotify.exe".into(),
-        playing: true, pos: 61.0, dur: 243.0, at: crate::clock::now(), key: "k2".into(),
-        art_px: fake_art(), art: None, accent: Some([0.45, 0.55, 1.0]),
-    });
+    a.media = Some(media("Midnight City", "M83", [0.45, 0.55, 1.0]));
     a.retarget();
     shoot(a, "glass", 30);
-    a.set_hover(true);
-    shoot(a, "glassx", 40);
     a.cfg.material = "solid".into();
     a.cfg.shape = crate::config::Shape::Notch;
     a.cfg.oled = true;
-    a.set_hover(false);
     a.restyle();
-    shoot(a, "notch", 40);
+    shoot(a, "notch", 30);
 }
