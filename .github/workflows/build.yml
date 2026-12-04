@@ -66,6 +66,40 @@ jobs:
           Start-Sleep -Milliseconds 900
           Shot "notify"
           Get-Process dynamic-island -ErrorAction SilentlyContinue | Stop-Process
+      - name: Contact sheets -> ci-capture branch (for remote review)
+        if: always()
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          New-Item -ItemType Directory -Force -Path ../sheets | Out-Null
+          $frames = Get-ChildItem ../capture -Filter *.bmp | Sort-Object Name
+          $groups = $frames | Group-Object { ($_.BaseName -split '_', 2)[1] }
+          foreach ($g in $groups) {
+            $pick = @(); $i = 0
+            foreach ($f in $g.Group) { if ($i % 2 -eq 0) { $pick += $f }; $i++ }
+            $pick = $pick | Select-Object -First 24
+            $first = [System.Drawing.Image]::FromFile($pick[0].FullName)
+            $w = $first.Width; $h = $first.Height; $first.Dispose()
+            $cols = 4; $rows = [Math]::Ceiling($pick.Count / $cols)
+            $sheet = New-Object System.Drawing.Bitmap ($w * $cols), ($h * $rows)
+            $gr = [System.Drawing.Graphics]::FromImage($sheet)
+            $font = New-Object System.Drawing.Font 'Consolas', 9
+            for ($k = 0; $k -lt $pick.Count; $k++) {
+              $img = [System.Drawing.Image]::FromFile($pick[$k].FullName)
+              $x = ($k % $cols) * $w; $y = [Math]::Floor($k / $cols) * $h
+              $gr.DrawImage($img, $x, $y, $w, $h); $img.Dispose()
+              $gr.DrawString($pick[$k].BaseName, $font, [System.Drawing.Brushes]::White, $x + 4, $y + $h - 16)
+            }
+            $first0 = ($g.Group | Select-Object -First 1).BaseName.Substring(0, 4)
+            $sheet.Save("../sheets/$first0-$($g.Name).png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $gr.Dispose(); $sheet.Dispose()
+          }
+          Copy-Item ../capture/desktop_*.png ../sheets/ -ErrorAction SilentlyContinue
+          cd ../sheets
+          git init -q; git config user.name ci; git config user.email ci@localhost
+          git checkout -q -b ci-capture; git add -A; git commit -qm "capture ${{ github.sha }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-capture
       - uses: actions/upload-artifact@v4
         if: always()
         with:
