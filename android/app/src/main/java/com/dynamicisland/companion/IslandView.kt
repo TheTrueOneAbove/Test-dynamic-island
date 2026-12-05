@@ -79,6 +79,8 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
         /** Open the question box (pull-down or tap on a quiet island). */
         fun openAsk() {}
         fun cancelAi() {}
+        /** Close the question box (tap on the typing island). */
+        fun closeAsk() {}
     }
 
     private enum class Kind { IDLE, MEDIA_C, MEDIA_X, TOAST, TIMER, TYPE, THINK, REPLY }
@@ -835,7 +837,8 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
             }
             Kind.IDLE -> if (st.pullDown && st.featAssistant) host.openAsk()
             Kind.REPLY -> { ai = AiState.Off; aiUntil = 0; host.cancelAi(); retarget() }
-            Kind.TIMER, Kind.TYPE, Kind.THINK -> {}
+            Kind.TYPE -> host.closeAsk()
+            Kind.TIMER, Kind.THINK -> {}
         }
         invalidate()
         return true

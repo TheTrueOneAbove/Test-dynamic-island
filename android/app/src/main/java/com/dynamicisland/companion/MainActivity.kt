@@ -48,6 +48,8 @@ class MainActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         st = Settings(this)
+        // Lets CI screenshot both looks: am start ... --es look oled
+        intent?.getStringExtra("look")?.let { if (it == "oled" || it == "frosted") st.menuStyle = it }
         Pal.apply(st.menuStyle, st.menuFont)
         applyWindowLook()
 
