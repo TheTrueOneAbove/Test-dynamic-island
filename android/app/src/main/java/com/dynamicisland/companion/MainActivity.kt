@@ -48,11 +48,11 @@ class MainActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
         st = Settings(this)
-        window.statusBarColor = Pal.bg
-        window.navigationBarColor = Pal.bg
+        Pal.apply(st.menuStyle, st.menuFont)
+        applyWindowLook()
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(16), dpi(24), dpi(16), dpi(40)) }
-        setContentView(ScrollView(this).apply { setBackgroundColor(Pal.bg); isVerticalScrollBarEnabled = false; addView(root) })
+        setContentView(ScrollView(this).apply { setBackgroundColor(Color.TRANSPARENT); isVerticalScrollBarEnabled = false; addView(root) })
 
         // ---- header ----
         root.addView(LinearLayout(this).apply {
@@ -63,7 +63,6 @@ class MainActivity : Activity() {
 
         // ---- master switch ----
         val master = card().apply {
-            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Color.parseColor("#2B2457"), Color.parseColor("#12333A"))).apply { cornerRadius = dp(24f); setStroke(dpi(1), Pal.stroke) }
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
         }
         val mcol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -89,7 +88,7 @@ class MainActivity : Activity() {
         stage.addView(preview, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         pc.addView(stage, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dpi(190)))
         val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dpi(12), 0, 0) }
-        listOf("Idle" to 0, "Music" to 1, "Expanded" to 2, "Message" to 3, "Charging" to 4).forEach { (n, i) ->
+        listOf("Idle" to 0, "Music" to 1, "Expanded" to 2, "Message" to 3, "Charging" to 4, "Timer" to 5, "Ask" to 6, "Thinking" to 7, "Reply" to 8).forEach { (n, i) ->
             chips.addView(pillButton(n, false) { demoPaused = true; showDemo(i); ui.removeCallbacks(resumeDemo); ui.postDelayed(resumeDemo, 9000) }.apply { textSize = 12f; setPadding(dpi(12), dpi(8), dpi(12), dpi(8)) },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dpi(8) })
         }
@@ -107,7 +106,7 @@ class MainActivity : Activity() {
         }
         help = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(Color.parseColor("#1B1730"), 14f, Color.parseColor("#3A3166"), 1f)
+            background = rounded(Pal.field, 14f, Pal.stroke, 1f)
             setPadding(dpi(14), dpi(12), dpi(14), dpi(12))
             addView(text("Can't switch it on, or it's greyed out?", 13f, Pal.text, true))
             addView(text("Android blocks sideloaded apps from this permission until you allow it: open App info → tap ⋮ (top right) → “Allow restricted settings”, then grant Notification access again.", 12f, Pal.sub).apply { setPadding(0, dpi(6), 0, dpi(10)); setLineSpacing(0f, 1.15f) })
@@ -125,16 +124,22 @@ class MainActivity : Activity() {
         }
         root.addView(setup)
 
-        // ---- style ----
+        // ---- island look ----
         val style = card()
-        style.addView(sectionTitle("Style"))
+        style.addView(sectionTitle("Island"))
         style.addView(text("Shape", 13f, Pal.sub).apply { setPadding(0, 0, 0, dpi(8)) })
         style.addView(segmented(listOf("Pill", "Notch"), if (st.notch) 1 else 0) { st.notch = it == 1; changed() })
+        style.addView(space(12))
+        style.addView(text("Material", 13f, Pal.sub).apply { setPadding(0, 0, 0, dpi(8)) })
+        style.addView(segmented(listOf("Solid", "Glass", "Liquid glass"), listOf("solid", "glass", "liquid").indexOf(st.material).coerceAtLeast(0)) {
+            st.material = listOf("solid", "glass", "liquid")[it]; changed()
+        })
         style.addView(space(10))
         style.addView(toggleRow("OLED mode", "True black, no glow — saves battery on OLED screens.", st.oled) { st.oled = it; changed() })
         style.addView(toggleRow("Tint with artwork", "Island colors follow the album art or video thumbnail.", st.dynamicAccent) { st.dynamicAccent = it; changed() })
-        style.addView(toggleRow("Show idle pill", "Keep a small pill over the camera when nothing is playing.", st.idleVisible) { st.idleVisible = it; changed() })
+        style.addView(toggleRow("Show idle pill", "A plain black pill over the camera when nothing is happening.", st.idleVisible) { st.idleVisible = it; changed() })
         style.addView(toggleRow("Hide in landscape", "Gets out of the way of fullscreen video.", st.hideLandscape) { st.hideLandscape = it; changed() })
+        style.addView(toggleRow("Reduce motion", "Calmer springs with no overshoot.", st.reduceMotion) { st.reduceMotion = it; changed() })
         style.addView(space(8))
         style.addView(text("Color theme", 13f, Pal.sub).apply { setPadding(0, 0, 0, dpi(10)) })
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -153,6 +158,45 @@ class MainActivity : Activity() {
         })
         root.addView(style)
         refreshSwatches()
+
+        // ---- features ----
+        val feat = card()
+        feat.addView(sectionTitle("Features"))
+        feat.addView(toggleRow("Music & video", "Now playing, with controls.", st.featMedia) { st.featMedia = it })
+        feat.addView(toggleRow("Notifications", "Messages and calls drop down from the island.", st.featNotify) { st.featNotify = it })
+        feat.addView(toggleRow("Battery", "Charging and low-battery alerts.", st.featBattery) { st.featBattery = it })
+        feat.addView(toggleRow("Timer", "A countdown that lives in the island.", st.featTimer) { st.featTimer = it })
+        feat.addView(toggleRow("Assistant", "Ask ${Ai.NAME} from the island.", st.featAssistant) { st.featAssistant = it; changed() })
+        root.addView(feat)
+
+        // ---- timer ----
+        val tc = card()
+        tc.addView(sectionTitle("Timer"))
+        tc.addView(sliderRow("Length", "${st.timerMinutes} min", st.timerMinutes - 1, 119) { p ->
+            st.timerMinutes = p + 1; "${st.timerMinutes} min"
+        })
+        val trow0 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dpi(8), 0, 0) }
+        trow0.addView(pillButton("Start", true) {
+            if (!Island.running) Toast.makeText(this, "Turn the island on first.", Toast.LENGTH_SHORT).show()
+            else { Island.startTimer(st.timerMinutes); Toast.makeText(this, "Timer started", Toast.LENGTH_SHORT).show() }
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dpi(8) })
+        trow0.addView(pillButton("Cancel", false) { Island.cancelTimer() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        tc.addView(trow0)
+        tc.addView(text("Or ask the island: “timer 10 minutes”.", 12f, Pal.sub).apply { setPadding(0, dpi(10), 0, 0) })
+        root.addView(tc)
+
+        // ---- assistant ----
+        root.addView(assistantCard())
+
+        // ---- app look ----
+        val look = card()
+        look.addView(sectionTitle("App"))
+        look.addView(text("Window style", 13f, Pal.sub).apply { setPadding(0, 0, 0, dpi(8)) })
+        look.addView(segmented(listOf("Frosted", "OLED"), if (st.menuStyle == "oled") 1 else 0) { st.menuStyle = if (it == 1) "oled" else "frosted"; recreate() })
+        look.addView(space(12))
+        look.addView(text("Font", 13f, Pal.sub).apply { setPadding(0, 0, 0, dpi(8)) })
+        look.addView(segmented(listOf("Modern", "Serif"), if (st.menuFont == "serif") 1 else 0) { st.menuFont = if (it == 1) "serif" else "modern"; recreate() })
+        root.addView(look)
 
         // ---- test ----
         val test = card()
@@ -188,6 +232,94 @@ class MainActivity : Activity() {
         ui.postDelayed(demoLoop, 1800)
     }
 
+    // ---------- look ----------
+    /** Frosted: the wallpaper, blurred, behind translucent cards. OLED: pure black. */
+    private fun applyWindowLook() {
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (!Pal.frosted) {
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.BLACK))
+            return
+        }
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+        var blurred = false
+        if (Build.VERSION.SDK_INT >= 31 && windowManager.isCrossWindowBlurEnabled) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            window.attributes = window.attributes.apply { blurBehindRadius = dpi(48) }
+            blurred = true
+        }
+        // Without real blur, a deeper tint keeps text readable over busy wallpapers.
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if (blurred) Pal.bg else Color.parseColor("#D90A0A0E")))
+    }
+
+    // ---------- assistant ----------
+    private fun assistantCard(): LinearLayout {
+        val c = card()
+        c.addView(sectionTitle("Assistant"))
+        c.addView(text("${Ai.NAME} answers from the island. Pull the island down (or tap it) to ask. Keys are encrypted with the Android Keystore and only sent to their provider.", 12.5f, Pal.sub).apply { setPadding(0, 0, 0, dpi(12)); setLineSpacing(0f, 1.15f) })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val keyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun build() {
+            list.removeAllViews(); keyBox.removeAllViews()
+            for (p in Ai.providers) {
+                val sel = p.id == st.provider
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dpi(12), dpi(11), dpi(12), dpi(11))
+                    background = if (sel) rounded(Color.parseColor("#1FFFFFFF"), 12f) else null
+                    setOnClickListener { if (st.provider != p.id) { st.provider = p.id; Ai.history.clear() }; build() }
+                }
+                r.addView(text(p.name, 14.5f, Pal.text, sel), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                r.addView(text(if (st.hasKey(p.id)) "Key saved" else "No key", 12f, Pal.sub))
+                if (sel) r.addView(text("  ✓", 14f, Pal.a1, true))
+                list.addView(r)
+            }
+            val p = Ai.provider(st.provider) ?: return
+            keyBox.addView(text("${p.name} API key", 13f, Pal.sub).apply { setPadding(0, dpi(14), 0, dpi(8)) })
+            val key = field("Paste a key from ${p.keyUrl}", "", true).apply { hint = st.keyFor(p.id)?.let { Secret.mask(it) } ?: "Paste a key from ${p.keyUrl}" }
+            keyBox.addView(key)
+            val status = text("", 12f, Pal.sub).apply { setPadding(0, dpi(8), 0, 0) }
+            val chips = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val model = field("Model ID (use Test key to list them)", st.modelFor(p.id))
+            fun test() {
+                status.text = "Checking…"
+                Ai.listModels(st, p.id) { r ->
+                    r.onSuccess { ms ->
+                        status.text = "Key works. ${ms.size} models available."
+                        chips.removeAllViews()
+                        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                        for (m in ms.take(30)) row.addView(pillButton(m, m == st.modelFor(p.id)) { st.setModel(p.id, m); model.setText(m); test() }.apply { textSize = 12f; setPadding(dpi(12), dpi(7), dpi(12), dpi(7)) },
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dpi(8) })
+                        chips.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) })
+                    }.onFailure { status.text = it.message ?: "Failed" }
+                }
+            }
+            val br = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dpi(10), 0, 0) }
+            br.addView(pillButton("Save key", true) {
+                val k = key.text.toString().trim()
+                if (k.isEmpty()) return@pillButton
+                if (st.setKey(p.id, k)) { key.setText(""); build(); Toast.makeText(this, "Key saved (encrypted)", Toast.LENGTH_SHORT).show() }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dpi(8) })
+            if (st.hasKey(p.id)) {
+                br.addView(pillButton("Test key", false) { test() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dpi(8) })
+                br.addView(pillButton("Remove", false) { st.removeKey(p.id); build() })
+            }
+            keyBox.addView(br)
+            keyBox.addView(status)
+            keyBox.addView(text("Model", 13f, Pal.sub).apply { setPadding(0, dpi(14), 0, dpi(8)) })
+            keyBox.addView(model)
+            model.setOnFocusChangeListener { _, f -> if (!f) model.text.toString().trim().takeIf { it.isNotEmpty() }?.let { st.setModel(p.id, it) } }
+            keyBox.addView(chips, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dpi(8) })
+        }
+        build()
+        c.addView(list)
+        c.addView(keyBox)
+        c.addView(space(10))
+        c.addView(toggleRow("Pull down to ask", "Drag the island down to open the question box.", st.pullDown) { st.pullDown = it; changed() })
+        c.addView(toggleRow("Read replies aloud", "Uses your phone's best on-device voice.", st.speak) { st.speak = it })
+        return c
+    }
+
     // ---------- helpers ----------
     private fun space(h: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dpi(h)) }
 
@@ -216,7 +348,7 @@ class MainActivity : Activity() {
         addView(SeekBar(context).apply {
             this.max = max; this.progress = progress.coerceIn(0, max)
             progressTintList = android.content.res.ColorStateList.valueOf(Pal.a1)
-            thumbTintList = android.content.res.ColorStateList.valueOf(Pal.a2)
+            thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
             progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Pal.track)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { if (fromUser) v.text = onChange(p) }
@@ -254,7 +386,7 @@ class MainActivity : Activity() {
     private val resumeDemo = Runnable { demoPaused = false }
     private val demoLoop: Runnable = object : Runnable {
         override fun run() {
-            if (!demoPaused && resumed) { demoStep = (demoStep + 1) % 5; showDemo(demoStep) }
+            if (!demoPaused && resumed) { demoStep = (demoStep + 1) % 9; showDemo(demoStep) }
             ui.postDelayed(this, 2800)
         }
     }
@@ -264,12 +396,18 @@ class MainActivity : Activity() {
     private fun showDemo(i: Int) {
         demoStep = i
         preview.clearToast()
+        if (i < 5) preview.setTimer(null)
+        if (i < 6) preview.setAi(AiState.Off)
         when (i) {
             0 -> { preview.setMedia(null) }
             1 -> { preview.setMedia(demoMedia()); preview.setExpanded(false) }
             2 -> { preview.setMedia(demoMedia()); preview.setExpanded(true) }
             3 -> { preview.setExpanded(false); preview.setMedia(null); preview.showToast(ToastInfo("Alex", "Are we still on for tonight? 🙂", null, null), 2600) }
             4 -> { preview.setExpanded(false); preview.setMedia(null); preview.showToast(ToastInfo("Charging", "83%", null, null, 1, 83), 2400) }
+            5 -> { preview.setExpanded(false); preview.setMedia(null); preview.setTimer(TimerInfo("Focus", 25 * 60_000L)) }
+            6 -> { preview.setTimer(null); preview.setMedia(null); preview.setAi(AiState.Typing("What's on my calendar?")) }
+            7 -> { preview.setTimer(null); preview.setMedia(null); preview.setAi(AiState.Thinking) }
+            8 -> { preview.setTimer(null); preview.setMedia(null); preview.setAi(AiState.Reply("Blinding Lights came out in November 2019 and spent a record 90 weeks on the Billboard Hot 100.", false), 2600) }
         }
     }
 

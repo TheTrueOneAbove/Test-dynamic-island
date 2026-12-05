@@ -129,7 +129,7 @@ pub fn render(px: &mut [u8], w: i32, h: i32, ox: i32, oy: i32, sw: i32, sh: i32,
                 continue;
             }
             // Lift towards white in the core so the edge reads as light, not paint.
-            let lift = ((a - 0.75) * 1.6).clamp(0.0, 0.4);
+            let lift = ((a - 0.8) * 1.4).clamp(0.0, 0.22);
             let ch = |c: f32| (((c + (1.0 - c) * lift) * a) * 255.0) as u8;
             p.copy_from_slice(&[ch(col[2]), ch(col[1]), ch(col[0]), (a * 255.0) as u8]);
         }
