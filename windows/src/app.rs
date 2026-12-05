@@ -1006,15 +1006,18 @@ impl App {
                     _ => "Thinking".to_string(),
                 };
                 let right = if listen { 62.0 } else { 18.0 };
-                r.text(&label, &r.f_title, 60.0, cy - 10.5, w - 60.0 - right, 21.0, txt, 1.0);
                 if !listen {
-                    // A soft highlight sweeps across the label (the "shimmer" on iOS).
+                    // iOS-style shimmer: the label sits dim and a bright band sweeps across it.
+                    r.text(&label, &r.f_title, 60.0, cy - 10.5, w - 60.0 - right, 21.0, txt, 0.55);
                     let lw = r.text_width(&label, &r.f_title);
-                    let sx = 60.0 + ((t * 0.55).fract() * 1.8 - 0.4) * lw;
-                    r.clip(60.0, cy - 11.0, lw + 2.0, 22.0);
-                    r.fill_rrect_grad(sx - 30.0, cy - 11.0, 60.0, 22.0, 0.0, &[(0.0, [0.0; 3], 0.0), (0.5, [0.0; 3], 0.45), (1.0, [0.0; 3], 0.0)], (sx - 30.0, cy), (sx + 30.0, cy));
-                    r.unclip();
+                    let sx = 60.0 + ((t * 0.55).fract() * 1.6 - 0.3) * lw;
+                    for (dx, a) in [(-22.0, 0.25), (-12.0, 0.6), (0.0, 1.0)] {
+                        r.clip(sx + dx, cy - 11.0, 44.0 - 2.0 * dx.abs(), 22.0);
+                        r.text(&label, &r.f_title, 60.0, cy - 10.5, w - 60.0 - right, 21.0, txt, a);
+                        r.unclip();
+                    }
                 } else {
+                    r.text(&label, &r.f_title, 60.0, cy - 10.5, w - 60.0 - right, 21.0, txt, 1.0);
                     // Little live waveform.
                     for i in 0..5 {
                         let f = i as f32;

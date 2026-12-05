@@ -197,6 +197,7 @@ enum Hit {
     Theme(u8),
     Provider(u8),
     KeyField,
+    VoiceKeyField,
     ModelField,
     TestKey,
     RemoveKey,
@@ -1554,14 +1555,23 @@ impl AppWin {
             self.seg_row(x, y + ROW * 3.0, w, "Sound", 7, &names, vi, true);
         }
         y += ROW * rows;
+        let has_key = c.key_for("openai").is_some();
+        if natural && !has_key {
+            y += 14.0;
+            self.field(x, y, w, 36.0, Hit::VoiceKeyField, "Paste an OpenAI key for the natural voice (platform.openai.com/api-keys)", "", true, None);
+            y += 36.0;
+        }
+        let err = crate::tts::last_error();
         let note = if !natural {
-            "Speech recognition and the Windows voice run on this PC. Nothing is sent anywhere until you finish a question."
-        } else if c.key_for("openai").is_some() {
-            "Natural voice: replies are spoken by OpenAI's neural voice using your OpenAI key, so the reply text is sent to OpenAI. Pick a sound to hear it."
+            "Speech recognition and the Windows voice run on this PC. Nothing is sent anywhere until you finish a question.".to_string()
+        } else if let (true, Some(e)) = (has_key, err) {
+            format!("The natural voice didn't work ({e}), so the Windows voice was used. Check the OpenAI key under Provider → OpenAI.")
+        } else if has_key {
+            "Natural voice: replies are spoken by OpenAI's neural voice with your OpenAI key, so the reply text is sent to OpenAI. Pick a sound to hear it.".to_string()
         } else {
-            "Natural voice needs an OpenAI key: pick OpenAI under Provider, paste a key, then switch back to your provider. Until then the Windows voice is used."
+            "The natural voice uses OpenAI's speech service and needs an OpenAI key (it's encrypted like your other keys). Until one is added, the Windows voice is used.".to_string()
         };
-        self.footer(note, x, y, w)
+        self.footer(&note, x, y, w)
     }
 
     fn page_usage(&mut self, x: f32, y: f32, w: f32) -> f32 {
@@ -1777,6 +1787,7 @@ impl AppWin {
                 }
             }
             Hit::KeyField => self.begin_edit(Hit::KeyField),
+            Hit::VoiceKeyField => self.begin_edit(Hit::VoiceKeyField),
             Hit::ModelField => self.begin_edit(Hit::ModelField),
             Hit::TestKey => self.test_key(),
             Hit::RemoveKey => {
@@ -1888,7 +1899,7 @@ impl AppWin {
         }
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
-            let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x80 /* ES_AUTOHSCROLL */ | if f == Hit::KeyField { 0x20 /* ES_PASSWORD */ } else { 0 });
+            let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x80 /* ES_AUTOHSCROLL */ | if matches!(f, Hit::KeyField | Hit::VoiceKeyField) { 0x20 /* ES_PASSWORD */ } else { 0 });
             let Ok(e) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), PCWSTR::null(), style, -8000, -8000, 400, 24, Some(self.hwnd), None, Some(hinst.into()), None) else { return };
             let init = match f {
                 Hit::Search => Some((self.query.clone(), false)),
@@ -1938,6 +1949,11 @@ impl AppWin {
                     a.cfg.save();
                     self.status = Some(("Key saved and encrypted. Checking it…".into(), false));
                     self.test_key();
+                }
+                Some(Hit::VoiceKeyField) if !text.is_empty() => {
+                    a.cfg.set_key("openai", &text);
+                    a.cfg.save();
+                    a.tts.speak("Hi, I'm Claude the Second. This is how I'll sound.", a.cfg.natural_voice());
                 }
                 Some(Hit::ModelField) if !text.is_empty() => {
                     a.cfg.set_model(&p, &text);
@@ -2033,7 +2049,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             let (x, y) = xy();
             let h = a.hit_at(x, y);
             a.set_hover(h);
-            let text = matches!(h, Some(Hit::KeyField | Hit::ModelField | Hit::Search | Hit::TimerField));
+            let text = matches!(h, Some(Hit::KeyField | Hit::VoiceKeyField | Hit::ModelField | Hit::Search | Hit::TimerField));
             let _ = SetCursor(LoadCursorW(None, if text { IDC_IBEAM } else if h.is_some() { IDC_HAND } else { IDC_ARROW }).ok());
             if a.animating {
                 a.paint();
