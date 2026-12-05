@@ -24,6 +24,8 @@ import android.widget.FrameLayout
  */
 class AskActivity : Activity() {
     companion object {
+        var current: AskActivity? = null
+
         fun open(ctx: Context) {
             ctx.startActivity(Intent(ctx, AskActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
         }
@@ -34,6 +36,7 @@ class AskActivity : Activity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        current = this
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         window.setBackgroundDrawable(GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.argb(150, 0, 0, 0), Color.argb(60, 0, 0, 0), Color.TRANSPARENT)))
         val root = FrameLayout(this).apply { setOnClickListener { close() } }
@@ -68,6 +71,11 @@ class AskActivity : Activity() {
     private fun close() {
         finish()
         overridePendingTransition(0, 0)
+    }
+
+    override fun onDestroy() {
+        if (current === this) current = null
+        super.onDestroy()
     }
 
     override fun onPause() {

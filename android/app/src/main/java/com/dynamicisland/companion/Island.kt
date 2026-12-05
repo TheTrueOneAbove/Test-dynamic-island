@@ -164,7 +164,12 @@ object Island : IslandView.Host {
     override fun mediaCmd(cmd: Int) { mediaHandler?.invoke(cmd) }
     override fun openMediaApp() { openMediaHandler?.invoke() }
     override fun toastTap(pi: android.app.PendingIntent?) { runCatching { pi?.send() } }
-    override fun openAsk() { app?.let { AskActivity.open(it) } }
+    override fun openAsk() {
+        // Switch to the typing state now so the stretched island flows straight into it.
+        setTyping("")
+        app?.let { AskActivity.open(it) }
+    }
+    override fun closeAsk() { AskActivity.current?.finish(); endTyping() }
     override fun cancelAi() { Speech.stop() }
 
     // ---------- inputs ----------
