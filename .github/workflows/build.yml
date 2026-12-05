@@ -124,6 +124,15 @@ jobs:
           $proc.Refresh()
           $line = "with app open: working set {0:N1} MB, private {1:N1} MB" -f ($proc.WorkingSet64 / 1MB), ($proc.PrivateMemorySize64 / 1MB)
           $line; Add-Content ../capture/metrics.txt $line
+          # Typing in the app: Ctrl+F focuses search, typed text filters live, Esc clears it.
+          [System.Windows.Forms.SendKeys]::SendWait("^f")
+          Start-Sleep -Milliseconds 400
+          [System.Windows.Forms.SendKeys]::SendWait("timer")
+          Start-Sleep -Milliseconds 600
+          ([Grab]::Top($b.Width, $b.Height)).Save("../capture/desktop_app_search.png")
+          [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+          Start-Sleep -Milliseconds 600
+          ([Grab]::Top($b.Width, $b.Height)).Save("../capture/desktop_app_after_esc.png")
           Get-Process dynamic-island -ErrorAction SilentlyContinue | Stop-Process
       - name: Contact sheets -> ci-capture branch (for remote review)
         if: always()
