@@ -63,6 +63,10 @@ pub struct Config {
     pub live_fps: u32,
     /// How often liquid glass re-samples the background while nothing else moves.
     pub glass_fps: u32,
+    /// The app window's look: "frosted" (Windows 11 acrylic) or "oled" (pure black).
+    pub menu_style: String,
+    /// The app window's typeface: "modern" (Segoe UI) or "serif" (Times New Roman).
+    pub menu_font: String,
 }
 
 impl Default for Config {
@@ -98,6 +102,8 @@ impl Default for Config {
             reduce_motion: false,
             live_fps: 0,
             glass_fps: 30,
+            menu_style: "frosted".into(),
+            menu_font: "modern".into(),
         }
     }
 }
