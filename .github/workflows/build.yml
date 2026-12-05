@@ -141,10 +141,10 @@ jobs:
         run: |
           Add-Type -AssemblyName System.Drawing
           New-Item -ItemType Directory -Force -Path ../sheets | Out-Null
-          foreach ($f in Get-ChildItem ../capture -Filter 'app_*.bmp') {
+          foreach ($f in (Get-ChildItem ../capture -Filter 'app_*.bmp') + (Get-ChildItem ../capture -Filter 'glow_*.bmp')) {
             $img = [System.Drawing.Image]::FromFile($f.FullName); $img.Save("../sheets/$($f.BaseName).png", [System.Drawing.Imaging.ImageFormat]::Png); $img.Dispose()
           }
-          $frames = Get-ChildItem ../capture -Filter *.bmp | Where-Object { $_.Name -notlike 'app_*' } | Sort-Object Name
+          $frames = Get-ChildItem ../capture -Filter *.bmp | Where-Object { $_.Name -notlike 'app_*' -and $_.Name -notlike 'glow_*' } | Sort-Object Name
           $groups = $frames | Group-Object { ($_.BaseName -split '_', 2)[1] }
           foreach ($g in $groups) {
             $pick = @(); $i = 0

@@ -8,9 +8,12 @@ mod appwin;
 mod capture;
 mod clock;
 mod config;
+mod glow;
 mod media;
 mod secret;
+mod screen;
 mod sys;
+mod tts;
 mod ui;
 mod usage;
 mod voice;
@@ -147,13 +150,17 @@ fn main() {
             }
             let Some(a) = app() else { return };
             let app_moving = appwin::get().map_or(false, |w| w.animating);
-            if a.animating || a.dirty || app_moving {
+            let glowing = glow::active();
+            if a.animating || a.dirty || app_moving || glowing {
                 // Shape / content transitions: every vsync, at the display's native rate.
-                if a.animating || a.dirty {
+                if a.animating || a.dirty || (glowing && a.live_cap().is_some()) {
                     a.frame();
                 }
                 appwin::tick();
-                if (a.animating || app_moving) && DwmFlush().is_err() {
+                if glowing {
+                    glow::tick();
+                }
+                if (a.animating || app_moving || glowing) && DwmFlush().is_err() {
                     std::thread::sleep(std::time::Duration::from_millis(4));
                 }
             } else if let Some(cap) = a.live_cap() {
@@ -356,10 +363,15 @@ pub fn submit(text: &str, voice: bool) {
         a.history.remove(0);
     }
     a.from_voice = voice;
+    let look = screen::wants(&a.cfg.ai_screen, t);
+    a.looking = look;
     a.set_cl(Cl::Thinking, None);
+    if look && a.cfg.screen_glow {
+        glow::show(a.mon, a.hwnd);
+    }
     let p = a.cfg.provider.clone();
     let model = a.cfg.model_for(&p);
-    ai::ask(a.hwnd.0 as usize, WM_CLAUDE, p, key, model, a.history.clone());
+    ai::ask(a.hwnd.0 as usize, WM_CLAUDE, p, key, model, a.history.clone(), look.then_some(a.mon));
 }
 
 unsafe fn show_menu(a: &mut App) {
@@ -481,6 +493,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let _ = KillTimer(Some(hwnd), T_HOVER);
             let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
             let _ = TrackMouseEvent(&mut t);
+            if a.pull_from.is_some() {
+                a.pull_move(((lp.0 >> 16) & 0xFFFF) as i16 as i32);
+            }
             a.set_hover(true);
         }
         0x02A3 /* WM_MOUSELEAVE */ => {
@@ -489,11 +504,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_LBUTTONDOWN => {
             let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
             a.press(true, x, y);
+            if a.pull_begin(y) {
+                SetCapture(hwnd);
+            }
         }
         WM_LBUTTONUP => {
             let (x, y) = ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
             a.press(false, x, y);
-            a.click(x, y);
+            let dragging = a.pull_from.is_some();
+            let consumed = a.pull_end();
+            if dragging {
+                let _ = ReleaseCapture();
+            }
+            if !consumed {
+                a.click(x, y);
+            }
+        }
+        WM_CAPTURECHANGED => {
+            if a.pull_from.is_some() {
+                a.pull_from = None;
+                a.pull_end();
+            }
         }
         WM_RBUTTONUP => show_menu(a),
         WM_TRAY => {
@@ -533,11 +564,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_VOL => a.on_volume(wp.0 as f32 / 1000.0, lp.0 != 0),
         WM_CLAUDE => {
             let r = Box::from_raw(lp.0 as *mut Result<String, String>);
+            glow::hide();
+            a.looking = false;
             match *r {
                 Ok(text) => {
                     a.history.push(ai::Turn { user: false, text: text.clone() });
                     if a.cfg.speak || a.from_voice {
-                        a.tts.speak(&text);
+                        a.tts.speak(&text, a.cfg.natural_voice());
                     }
                     a.reply(text, false);
                 }

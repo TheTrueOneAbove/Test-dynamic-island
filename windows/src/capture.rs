@@ -181,10 +181,44 @@ pub fn run(a: &mut App, dir: &str) {
     shoot(a, "typed", 16);
     a.set_cl(Cl::Thinking, None);
     shoot(a, "think", 36);
+    a.looking = true;
+    a.retarget();
+    shoot(a, "looking", 40);
+    a.looking = false;
     a.reply("Blinding Lights came out in November 2019 and spent a record 90 weeks on the Billboard Hot 100.".into(), false);
     shoot(a, "reply", 50);
     a.set_cl(Cl::Off, None);
     shoot(a, "end", 36);
+
+    // Pull the idle island down to open the question box.
+    {
+        let (_, iy, _, h) = a.island_rect();
+        let y0 = ((iy + h / 2.0) * a.scale) as i32;
+        a.press(true, 0, y0);
+        if a.pull_begin(y0) {
+            for i in 1..=24 {
+                a.pull_move(y0 + (i as f32 * 4.0 * a.scale) as i32);
+                shoot(a, "pull", 1);
+            }
+            shoot(a, "pullhold", 6);
+            a.press(false, 0, y0);
+            if a.pull_end() {
+                a.set_cl(Cl::Typing(String::new()), None);
+            }
+            shoot(a, "pullopen", 40);
+            a.set_cl(Cl::Off, None);
+            shoot(a, "pullend", 30);
+        }
+    }
+
+    // The screen-edge glow, on a 1280x720 "screen".
+    for (i, tt) in [0.15f32, 0.6, 2.0].iter().enumerate() {
+        let (gw, gh) = (1280, 720);
+        let mut px = vec![0u8; (gw * gh * 4) as usize];
+        let on = if i == 0 { 0.55 } else { 1.0 };
+        crate::glow::render(&mut px, gw, gh, 0, 0, gw, gh, *tt, on);
+        write_bmp(&dir.join(format!("glow_{i}.bmp")), gw, gh, &px);
+    }
 
     // 2) Hidden until something happens: nothing on screen, then it grows in.
     a.cfg.idle_visible = false;
