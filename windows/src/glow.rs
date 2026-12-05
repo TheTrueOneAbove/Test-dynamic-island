@@ -2,9 +2,13 @@
 //! the screen while the assistant is looking at it. Four click-through layered strips (top,
 //! bottom, left, right) hug the island's monitor; they're excluded from screen capture so the
 //! screenshot the assistant sees never contains the glow itself.
+//!
+//! The glow runs on its own thread (which owns its windows) and draws the four strips in
+//! parallel, so even a 4K screen never costs the island a frame.
 use crate::anim::{Preset, Spring};
-use std::cell::RefCell;
-use std::time::Instant;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -42,13 +46,25 @@ struct Glow {
     t: f32,
     on: Spring,
     last: Instant,
-    /// Time since the strips were last redrawn (the glow is soft; about 60 fps is plenty).
-    since_draw: f32,
     above: HWND,
 }
 
-thread_local! {
-    static G: RefCell<Option<Glow>> = const { RefCell::new(None) };
+enum Cmd {
+    Show(RECT, isize),
+    Hide,
+}
+
+static TX: OnceLock<Mutex<Sender<Cmd>>> = OnceLock::new();
+
+fn send(c: Cmd) {
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = channel();
+        let _ = std::thread::Builder::new().name("glow".into()).stack_size(512 * 1024).spawn(move || run(rx));
+        Mutex::new(tx)
+    });
+    if let Ok(t) = tx.lock() {
+        let _ = t.send(c);
+    }
 }
 
 pub fn palette(u: f32) -> [f32; 3] {
@@ -100,7 +116,7 @@ pub fn render(px: &mut [u8], w: i32, h: i32, ox: i32, oy: i32, sw: i32, sh: i32,
                 }
                 let n = 1.0 - d / wdt;
                 // Soft outer haze + a bright, thin core right at the bezel.
-                let v = n * n * n * 0.62 + (1.0 - d / 3.5).max(0.0) * 0.38;
+                let v = n * n * 0.9 + (1.0 - d / 6.0).max(0.0) * 0.5;
                 if v > a {
                     a = v;
                     col = c;
@@ -113,7 +129,7 @@ pub fn render(px: &mut [u8], w: i32, h: i32, ox: i32, oy: i32, sw: i32, sh: i32,
                 continue;
             }
             // Lift towards white in the core so the edge reads as light, not paint.
-            let lift = ((a - 0.55) * 1.6).clamp(0.0, 0.55);
+            let lift = ((a - 0.75) * 1.6).clamp(0.0, 0.4);
             let ch = |c: f32| (((c + (1.0 - c) * lift) * a) * 255.0) as u8;
             p.copy_from_slice(&[ch(col[2]), ch(col[1]), ch(col[0]), (a * 255.0) as u8]);
         }
@@ -171,83 +187,117 @@ pub fn show(mon: RECT, island: HWND) {
     if crate::app().is_some_and(|a| a.cfg.reduce_motion) {
         return;
     }
-    G.with(|g| unsafe {
-        let mut g = g.borrow_mut();
-        if let Some(cur) = g.as_mut() {
-            if cur.mon == mon {
-                cur.on.set_with(1.0, BLOOM);
-                return;
-            }
-        }
-        if let Some(old) = g.take() {
-            destroy(old);
-        }
-        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(None).map(|h| h.into()).unwrap_or_default(), lpszClassName: w!("DynamicIslandGlow"), ..Default::default() };
-        RegisterClassW(&wc);
-        let (sw, sh) = (mon.right - mon.left, mon.bottom - mon.top);
-        let th = (thickness(sw, sh) as f32 * 1.15) as i32;
-        let mut strips = Vec::new();
-        for (x, y, w, h) in [(0, 0, sw, th), (0, sh - th, sw, th), (0, th, th, sh - 2 * th), (sw - th, th, th, sh - 2 * th)] {
-            if w > 0 && h > 0 {
-                if let Some(s) = make_strip(x, y, w, h) {
-                    strips.push(s);
-                }
-            }
-        }
-        let mut on = Spring::with(0.0, BLOOM);
-        on.set(1.0);
-        *g = Some(Glow { strips, mon, t: 0.0, on, last: Instant::now(), since_draw: 1.0, above: island });
-    });
+    send(Cmd::Show(mon, island.0 as isize));
 }
 
 /// Fade the glow out.
 pub fn hide() {
-    G.with(|g| {
-        if let Some(cur) = g.borrow_mut().as_mut() {
-            cur.on.set_with(0.0, FADE);
-        }
-    });
+    if TX.get().is_some() {
+        send(Cmd::Hide);
+    }
 }
 
-pub fn active() -> bool {
-    G.with(|g| g.borrow().is_some())
+unsafe fn create(mon: RECT, island: HWND) -> Glow {
+    let (sw, sh) = (mon.right - mon.left, mon.bottom - mon.top);
+    let th = (thickness(sw, sh) as f32 * 1.15) as i32;
+    let mut strips = Vec::new();
+    for (x, y, w, h) in [(0, 0, sw, th), (0, sh - th, sw, th), (0, th, th, sh - 2 * th), (sw - th, th, th, sh - 2 * th)] {
+        if w > 0 && h > 0 {
+            if let Some(s) = make_strip(x, y, w, h) {
+                strips.push(s);
+            }
+        }
+    }
+    let mut on = Spring::with(0.0, BLOOM);
+    on.set(1.0);
+    Glow { strips, mon, t: 0.0, on, last: Instant::now(), above: island }
 }
 
-/// Advance and redraw; call once per frame while `active()`.
-pub fn tick() {
-    G.with(|cell| unsafe {
-        let mut b = cell.borrow_mut();
-        let Some(g) = b.as_mut() else { return };
-        let now = Instant::now();
-        let dt = (now - g.last).as_secs_f32().min(0.05);
-        g.last = now;
-        g.t += dt;
-        g.on.step(dt);
-        if g.on.target == 0.0 && g.on.x < 0.01 {
-            if let Some(old) = b.take() {
-                destroy(old);
+fn run(rx: Receiver<Cmd>) {
+    unsafe {
+        let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(None).map(|h| h.into()).unwrap_or_default(), lpszClassName: w!("DynamicIslandGlow"), ..Default::default() };
+        RegisterClassW(&wc);
+        let mut g: Option<Glow> = None;
+        loop {
+            // Idle: block until asked. Active: take commands without waiting.
+            let cmd = if g.is_none() {
+                match rx.recv() {
+                    Ok(c) => Some(c),
+                    Err(_) => return,
+                }
+            } else {
+                rx.try_recv().ok()
+            };
+            match cmd {
+                Some(Cmd::Show(mon, island)) => match g.as_mut() {
+                    Some(cur) if cur.mon == mon => cur.on.set_with(1.0, BLOOM),
+                    _ => {
+                        if let Some(old) = g.take() {
+                            destroy(old);
+                        }
+                        g = Some(create(mon, HWND(island as *mut _)));
+                    }
+                },
+                Some(Cmd::Hide) => {
+                    if let Some(cur) = g.as_mut() {
+                        cur.on.set_with(0.0, FADE);
+                    }
+                }
+                None => {}
             }
-            return;
-        }
-        g.since_draw += dt;
-        if g.since_draw < 0.0158 {
-            return;
-        }
-        g.since_draw = 0.0;
-        let (sw, sh) = (g.mon.right - g.mon.left, g.mon.bottom - g.mon.top);
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-        for s in &g.strips {
-            let px = std::slice::from_raw_parts_mut(s.bits, (s.w * s.h * 4) as usize);
-            render(px, s.w, s.h, s.x, s.y, sw, sh, g.t, g.on.x);
-            let pos = POINT { x: g.mon.left + s.x, y: g.mon.top + s.y };
-            let size = SIZE { cx: s.w, cy: s.h };
-            let src = POINT { x: 0, y: 0 };
-            let _ = UpdateLayeredWindow(s.hwnd, None, Some(&pos), Some(&size), Some(s.dc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
-            if !IsWindowVisible(s.hwnd).as_bool() {
-                let _ = SetWindowPos(s.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                // Keep the island itself on top of the glow.
-                let _ = SetWindowPos(g.above, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
+            let Some(cur) = g.as_mut() else { continue };
+            let t0 = Instant::now();
+            if !frame(cur) {
+                if let Some(old) = g.take() {
+                    destroy(old);
+                }
+                continue;
+            }
+            // ~60 fps; the glow is soft, so there's no need to chase high refresh rates.
+            let left = Duration::from_micros(16_600).saturating_sub(t0.elapsed());
+            std::thread::sleep(left.max(Duration::from_millis(2)));
+        }
+    }
+}
+
+/// Advance and redraw. False once it has faded out.
+unsafe fn frame(g: &mut Glow) -> bool {
+    let now = Instant::now();
+    let dt = (now - g.last).as_secs_f32().min(0.05);
+    g.last = now;
+    g.t += dt;
+    g.on.step(dt);
+    if g.on.target == 0.0 && g.on.x < 0.01 {
+        return false;
+    }
+    let (sw, sh) = (g.mon.right - g.mon.left, g.mon.bottom - g.mon.top);
+    let (t, on) = (g.t, g.on.x);
+    // Draw the strips in parallel (each owns its own pixel buffer).
+    let jobs: Vec<(usize, i32, i32, i32, i32)> = g.strips.iter().map(|s| (s.bits as usize, s.w, s.h, s.x, s.y)).collect();
+    std::thread::scope(|sc| {
+        for (bits, w, h, x, y) in jobs {
+            sc.spawn(move || {
+                let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+                render(px, w, h, x, y, sw, sh, t, on);
+            });
         }
     });
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    for s in &g.strips {
+        let pos = POINT { x: g.mon.left + s.x, y: g.mon.top + s.y };
+        let size = SIZE { cx: s.w, cy: s.h };
+        let src = POINT { x: 0, y: 0 };
+        let _ = UpdateLayeredWindow(s.hwnd, None, Some(&pos), Some(&size), Some(s.dc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
+        if !IsWindowVisible(s.hwnd).as_bool() {
+            let _ = SetWindowPos(s.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            // Keep the island itself above the glow (it belongs to another thread: don't wait).
+            let _ = SetWindowPos(g.above, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+    }
+    true
 }

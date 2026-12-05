@@ -150,17 +150,13 @@ fn main() {
             }
             let Some(a) = app() else { return };
             let app_moving = appwin::get().map_or(false, |w| w.animating);
-            let glowing = glow::active();
-            if a.animating || a.dirty || app_moving || glowing {
+            if a.animating || a.dirty || app_moving {
                 // Shape / content transitions: every vsync, at the display's native rate.
-                if a.animating || a.dirty || (glowing && a.live_cap().is_some()) {
+                if a.animating || a.dirty {
                     a.frame();
                 }
                 appwin::tick();
-                if glowing {
-                    glow::tick();
-                }
-                if (a.animating || app_moving || glowing) && DwmFlush().is_err() {
+                if (a.animating || app_moving) && DwmFlush().is_err() {
                     std::thread::sleep(std::time::Duration::from_millis(4));
                 }
             } else if let Some(cap) = a.live_cap() {
