@@ -319,7 +319,13 @@ class MainActivity : Activity() {
         c.addView(list)
         c.addView(keyBox)
         c.addView(space(10))
-        c.addView(toggleRow("Pull down to ask", "Drag the island down to open the question box.", st.pullDown) { st.pullDown = it; changed() })
+        c.addView(toggleRow("Pull down to ask", "Drag the island down (or tap it) to open the question box.", st.pullDown) { st.pullDown = it; changed() })
+        c.addView(text("Tip: Android keeps touches inside the status bar for itself. Add the “Ask Claude” tile to Quick Settings, then swipe down from the top and tap it to ask from anywhere.", 12f, Pal.sub).apply { setPadding(0, dpi(4), 0, dpi(6)); setLineSpacing(0f, 1.15f) })
+        if (Build.VERSION.SDK_INT >= 33) c.addView(pillButton("Add the Ask tile", false) {
+            getSystemService(android.app.StatusBarManager::class.java).requestAddTileService(
+                ComponentName(this, AskTile::class.java), "Ask Claude",
+                android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_stat_island), mainExecutor) {}
+        }.apply { textSize = 12.5f }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dpi(4); bottomMargin = dpi(8) })
         c.addView(toggleRow("Read replies aloud", "Uses your phone's best on-device voice.", st.speak) { st.speak = it })
         return c
     }

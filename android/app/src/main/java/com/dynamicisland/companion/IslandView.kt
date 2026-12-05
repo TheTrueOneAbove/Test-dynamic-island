@@ -223,7 +223,7 @@ class IslandView(ctx: Context, private val host: Host, private val st: Settings)
     }
 
     private fun idleH() = if (cutoutH > 0) cutoutH + dp(if (notch) 0f else 6f) else dp(if (notch) 30f else 28f)
-    private fun idleW() = if (cutoutW > 0) cutoutW + dp(if (notch) 14f else 18f) else dp(if (notch) 150f else 100f)
+    private fun idleW() = if (cutoutW > 0) maxOf(cutoutW + dp(if (notch) 14f else 18f), idleH() * 2.3f) else dp(if (notch) 150f else 100f)
     /** Expanded content starts below the camera when there is one. */
     private fun top0() = if (cutoutH > 0) idleH() - dp(4f) else 0f
     private fun topY(): Float = when {
