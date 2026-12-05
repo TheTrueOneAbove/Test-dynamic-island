@@ -87,6 +87,7 @@ object Island : IslandView.Host {
             Status.lastError = null
             updateVisibility()
             IslandService.instance?.pushMedia()
+            timer?.let { v.setTimer(it) }
             true
         } catch (e: Exception) {
             Status.lastError = "Could not add overlay: ${e.javaClass.simpleName} ${e.message}"
@@ -100,6 +101,7 @@ object Island : IslandView.Host {
         runCatching { st?.sp?.unregisterOnSharedPreferenceChangeListener(prefListener) }
         runCatching { wm?.removeView(v) }
         view = null; lp = null; pendW = 0; pendH = 0
+        main.removeCallbacks(timerDone); timer = null
     }
 
     private fun reconfigure() {
@@ -162,8 +164,81 @@ object Island : IslandView.Host {
     override fun mediaCmd(cmd: Int) { mediaHandler?.invoke(cmd) }
     override fun openMediaApp() { openMediaHandler?.invoke() }
     override fun toastTap(pi: android.app.PendingIntent?) { runCatching { pi?.send() } }
+    override fun openAsk() { app?.let { AskActivity.open(it) } }
+    override fun cancelAi() { Speech.stop() }
 
     // ---------- inputs ----------
-    fun setMedia(m: MediaInfo?) { view?.setMedia(m) }
-    fun toast(t: ToastInfo, ms: Long) { view?.showToast(t, ms) }
+    fun setMedia(m: MediaInfo?) { view?.setMedia(if (st?.featMedia == false) null else m) }
+    fun toast(t: ToastInfo, ms: Long) {
+        val s = st ?: return
+        if (t.kind == 0 && !s.featNotify) return
+        if (t.kind != 0 && !s.featBattery) return
+        view?.showToast(t, ms)
+    }
+
+    // ---------- timer ----------
+    private var timer: TimerInfo? = null
+    private val timerDone = Runnable {
+        timer = null
+        view?.setTimer(null)
+        view?.showToast(ToastInfo("Timer done", "Time's up", null, null, 1), 5000)
+    }
+
+    fun startTimer(minutes: Int, label: String = "Timer") {
+        if (st?.featTimer == false) return
+        val t = TimerInfo(label, minutes * 60_000L)
+        timer = t
+        main.removeCallbacks(timerDone)
+        main.postDelayed(timerDone, t.totalMs)
+        view?.setTimer(t)
+    }
+
+    fun cancelTimer() {
+        timer = null
+        main.removeCallbacks(timerDone)
+        view?.setTimer(null)
+    }
+
+    val timerRunning get() = timer != null
+
+    // ---------- assistant ----------
+    fun setTyping(text: String) { view?.setAi(AiState.Typing(text)) }
+
+    fun endTyping() { if (view?.aiState is AiState.Typing) view?.setAi(AiState.Off) }
+
+    /** Ask from the island: thinking orb, then the reply card (and voice, if enabled). */
+    fun submit(question: String) {
+        val s = st ?: return
+        val q = question.trim()
+        if (q.isEmpty()) { endTyping(); return }
+        if (q == "/clear") { Ai.history.clear(); reply("Conversation cleared.", false); return }
+        localIntent(q)?.let { reply(it, false); return }
+        view?.setAi(AiState.Thinking)
+        Ai.ask(s, q) { r ->
+            r.onSuccess {
+                reply(it, false)
+                if (s.speak) app?.let { a -> Speech.say(a, it) }
+            }.onFailure { reply(it.message ?: "Something went wrong.", true) }
+        }
+    }
+
+    private fun reply(text: String, error: Boolean) {
+        val ms = (4000 + text.length * 70L).coerceIn(5000, 25000)
+        view?.setAi(AiState.Reply(text, error), ms)
+    }
+
+    /** A couple of things the island can do itself without the network. */
+    private fun localIntent(q: String): String? {
+        val m = Regex("^(?:set |start )?(?:a )?(?:timer|countdown)(?: for)? (\\d{1,3}) ?(?:m|min|mins|minute|minutes)\\b", RegexOption.IGNORE_CASE).find(q)
+        if (m != null) {
+            val n = m.groupValues[1].toInt().coerceIn(1, 600)
+            startTimer(n)
+            return "Timer set for $n minute${if (n == 1) "" else "s"}."
+        }
+        if (Regex("^(cancel|stop)( the)? timer", RegexOption.IGNORE_CASE).containsMatchIn(q)) {
+            if (!timerRunning) return "There's no timer running."
+            cancelTimer(); return "Timer cancelled."
+        }
+        return null
+    }
 }

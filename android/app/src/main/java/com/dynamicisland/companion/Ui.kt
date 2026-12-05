@@ -11,19 +11,42 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Tiny hand-rolled design system (framework Views only). */
+/**
+ * Tiny hand-rolled design system (framework Views only). Two looks, like the Windows app:
+ * "frosted" (blurred wallpaper behind translucent cards) and "oled" (true black).
+ */
 object Pal {
-    val bg = Color.parseColor("#07070B")
-    val card = Color.parseColor("#13131B")
-    val stroke = Color.parseColor("#23232F")
-    val text = Color.parseColor("#F4F4F8")
-    val sub = Color.parseColor("#8E8EA0")
-    val a1 = Color.parseColor("#8B7BFF")
-    val a2 = Color.parseColor("#3DE0D0")
+    var frosted = true
+    var serif = false
+    var bg = Color.parseColor("#66000000")
+    var card = Color.parseColor("#1AFFFFFF")
+    var stroke = Color.parseColor("#1FFFFFFF")
+    var field = Color.parseColor("#14FFFFFF")
+    val text = Color.parseColor("#F5F5F7")
+    val sub = Color.parseColor("#A1A1AA")
+    /** One calm accent, no neon. */
+    val a1 = Color.parseColor("#4C8DFF")
+    val a2 = Color.parseColor("#4C8DFF")
     val ok = Color.parseColor("#4ADE80")
     val warn = Color.parseColor("#FBBF24")
     val bad = Color.parseColor("#F87171")
-    val track = Color.parseColor("#2C2C3A")
+    var track = Color.parseColor("#33FFFFFF")
+
+    fun apply(style: String, font: String) {
+        frosted = style != "oled"
+        serif = font == "serif"
+        if (frosted) {
+            bg = Color.parseColor("#8C0A0A0E"); card = Color.parseColor("#17FFFFFF"); stroke = Color.parseColor("#1FFFFFFF")
+            field = Color.parseColor("#12FFFFFF"); track = Color.parseColor("#33FFFFFF")
+        } else {
+            bg = Color.BLACK; card = Color.parseColor("#0B0B0C"); stroke = Color.parseColor("#1C1C1E")
+            field = Color.parseColor("#141416"); track = Color.parseColor("#2A2A2C")
+        }
+    }
+
+    fun face(medium: Boolean): Typeface =
+        if (serif) Typeface.create(Typeface.SERIF, if (medium) Typeface.BOLD else Typeface.NORMAL)
+        else if (medium) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.SANS_SERIF
 }
 
 fun Context.dp(v: Float) = v * resources.displayMetrics.density
@@ -36,13 +59,13 @@ fun Context.rounded(color: Int, radius: Float, strokeColor: Int = 0, strokeDp: F
 
 fun Context.text(s: String, sizeSp: Float = 14f, color: Int = Pal.text, medium: Boolean = false) = TextView(this).apply {
     text = s; textSize = sizeSp; setTextColor(color)
-    typeface = if (medium) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.SANS_SERIF
+    typeface = Pal.face(medium)
     includeFontPadding = false
 }
 
 fun Context.card(): LinearLayout = LinearLayout(this).apply {
     orientation = LinearLayout.VERTICAL
-    background = rounded(Pal.card, 24f, Pal.stroke, 1f)
+    background = rounded(Pal.card, 22f, Pal.stroke, 1f)
     setPadding(dpi(18), dpi(18), dpi(18), dpi(18))
     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dpi(14) }
 }
@@ -54,10 +77,9 @@ fun Context.sectionTitle(s: String) = text(s.uppercase(), 11f, Pal.sub, true).ap
 
 fun Context.pillButton(label: String, filled: Boolean = true, onClick: () -> Unit) = TextView(this).apply {
     text = label; textSize = 13f; gravity = Gravity.CENTER
-    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    setTextColor(if (filled) Color.parseColor("#0A0A10") else Pal.text)
-    background = if (filled) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Pal.a1, Pal.a2)).apply { cornerRadius = dp(22f) }
-    else rounded(Color.TRANSPARENT, 22f, Pal.stroke, 1f)
+    typeface = Pal.face(true)
+    setTextColor(if (filled) Color.parseColor("#0A0A0C") else Pal.text)
+    background = if (filled) rounded(Color.parseColor("#F5F5F7"), 22f) else rounded(Pal.field, 22f, Pal.stroke, 1f)
     setPadding(dpi(16), dpi(10), dpi(16), dpi(10))
     setOnClickListener { onClick() }
     isClickable = true
@@ -90,9 +112,8 @@ class ToggleView(ctx: Context, on: Boolean, private val onChange: (Boolean) -> U
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
         rect.set(0f, 0f, w, h)
-        p.shader = LinearGradient(0f, 0f, w, 0f, intArrayOf(blend(Pal.track, Pal.a1, t), blend(Pal.track, Pal.a2, t)), null, Shader.TileMode.CLAMP)
+        p.color = blend(Pal.track, Pal.a1, t)
         c.drawRoundRect(rect, h / 2, h / 2, p)
-        p.shader = null
         p.color = Color.WHITE
         val r = h / 2 - context.dp(3f)
         val cx = h / 2 + (w - h) * t
@@ -122,14 +143,14 @@ fun Context.toggleRow(title: String, sub: String?, on: Boolean, onChange: (Boole
 fun Context.segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit): LinearLayout {
     val box = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
-        background = rounded(Color.parseColor("#0C0C12"), 16f, Pal.stroke, 1f)
+        background = rounded(Pal.field, 16f, Pal.stroke, 1f)
         setPadding(dpi(4), dpi(4), dpi(4), dpi(4))
     }
     val views = ArrayList<TextView>()
     fun paint(sel: Int) = views.forEachIndexed { i, v ->
         if (i == sel) {
-            v.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Pal.a1, Pal.a2)).apply { cornerRadius = dp(12f) }
-            v.setTextColor(Color.parseColor("#0A0A10"))
+            v.background = rounded(Color.parseColor("#2EFFFFFF"), 12f)
+            v.setTextColor(Pal.text)
         } else { v.background = null; v.setTextColor(Pal.sub) }
     }
     options.forEachIndexed { i, o ->
@@ -150,7 +171,7 @@ class Backdrop(ctx: Context) : View(ctx) {
     private val rect = RectF()
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
-        val r = context.dp(22f)
+        val r = context.dp(18f)
         rect.set(0f, 0f, w, h)
         p.shader = LinearGradient(0f, 0f, w, h, Color.parseColor("#2A2548"), Color.parseColor("#0E1A2B"), Shader.TileMode.CLAMP)
         c.drawRoundRect(rect, r, r, p)
@@ -165,4 +186,14 @@ class Backdrop(ctx: Context) : View(ctx) {
         p.style = Paint.Style.FILL
         rect.set(bx + context.dp(2f), context.dp(19f), bx + bw * 0.7f, context.dp(25f)); c.drawRoundRect(rect, context.dp(1.5f), context.dp(1.5f), p)
     }
+}
+
+/** Single-line text field in the current look. */
+fun Context.field(hint: String, value: String, password: Boolean = false) = android.widget.EditText(this).apply {
+    setText(value); this.hint = hint; textSize = 14f; setTextColor(Pal.text); setHintTextColor(Pal.sub)
+    typeface = Pal.face(false); isSingleLine = true
+    background = rounded(Pal.field, 14f, Pal.stroke, 1f)
+    setPadding(dpi(14), dpi(12), dpi(14), dpi(12))
+    inputType = if (password) android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+    else android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
 }

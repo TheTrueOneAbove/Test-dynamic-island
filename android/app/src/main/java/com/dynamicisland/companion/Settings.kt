@@ -27,35 +27,59 @@ object Themes {
 class Settings(ctx: Context) {
     val sp: SharedPreferences = ctx.getSharedPreferences("island", Context.MODE_PRIVATE)
 
-    var notch: Boolean
-        get() = sp.getBoolean("notch", false)
-        set(v) = sp.edit().putBoolean("notch", v).apply()
-    var oled: Boolean
-        get() = sp.getBoolean("oled", false)
-        set(v) = sp.edit().putBoolean("oled", v).apply()
-    var dynamicAccent: Boolean
-        get() = sp.getBoolean("dyn", true)
-        set(v) = sp.edit().putBoolean("dyn", v).apply()
-    var idleVisible: Boolean
-        get() = sp.getBoolean("idle", true)
-        set(v) = sp.edit().putBoolean("idle", v).apply()
-    var hideLandscape: Boolean
-        get() = sp.getBoolean("hidel", true)
-        set(v) = sp.edit().putBoolean("hidel", v).apply()
-    var enabled: Boolean
-        get() = sp.getBoolean("enabled", false)
-        set(v) = sp.edit().putBoolean("enabled", v).apply()
+    private fun b(k: String, d: Boolean) = sp.getBoolean(k, d)
+    private fun setB(k: String, v: Boolean) = sp.edit().putBoolean(k, v).apply()
+    private fun s(k: String, d: String) = sp.getString(k, d) ?: d
+    private fun setS(k: String, v: String) = sp.edit().putString(k, v).apply()
+
+    var notch: Boolean get() = b("notch", false); set(v) = setB("notch", v)
+    var oled: Boolean get() = b("oled", false); set(v) = setB("oled", v)
+    var dynamicAccent: Boolean get() = b("dyn", true); set(v) = setB("dyn", v)
+    var idleVisible: Boolean get() = b("idle", true); set(v) = setB("idle", v)
+    var hideLandscape: Boolean get() = b("hidel", true); set(v) = setB("hidel", v)
+    var reduceMotion: Boolean get() = b("reduce", false); set(v) = setB("reduce", v)
+    /** Master switch: the island stays off until it's turned on in the app. */
+    var enabled: Boolean get() = b("enabled", false); set(v) = setB("enabled", v)
+
+    // Features
+    var featMedia: Boolean get() = b("f_media", true); set(v) = setB("f_media", v)
+    var featNotify: Boolean get() = b("f_notify", true); set(v) = setB("f_notify", v)
+    var featBattery: Boolean get() = b("f_battery", true); set(v) = setB("f_battery", v)
+    var featTimer: Boolean get() = b("f_timer", true); set(v) = setB("f_timer", v)
+    var featAssistant: Boolean get() = b("f_assistant", true); set(v) = setB("f_assistant", v)
+
+    /** "solid", "glass" or "liquid". */
+    var material: String get() = s("material", "solid"); set(v) = setS("material", v)
+    /** The app's look: "frosted" or "oled". */
+    var menuStyle: String get() = s("menu_style", "frosted"); set(v) = setS("menu_style", v)
+    /** The app's typeface: "modern" or "serif". */
+    var menuFont: String get() = s("menu_font", "modern"); set(v) = setS("menu_font", v)
+
     /** User size multiplier (0.8 – 1.3). */
-    var scale: Float
-        get() = sp.getFloat("scale", 1f)
-        set(v) = sp.edit().putFloat("scale", v).apply()
+    var scale: Float get() = sp.getFloat("scale", 1f); set(v) = sp.edit().putFloat("scale", v).apply()
     /** Vertical nudge in dp for devices where auto-placement is off. */
-    var offsetY: Int
-        get() = sp.getInt("offy", 0)
-        set(v) = sp.edit().putInt("offy", v).apply()
-    var theme: String
-        get() = sp.getString("theme", "Aurora") ?: "Aurora"
-        set(v) = sp.edit().putString("theme", v).apply()
+    var offsetY: Int get() = sp.getInt("offy", 0); set(v) = sp.edit().putInt("offy", v).apply()
+    var theme: String get() = s("theme", "Aurora"); set(v) = setS("theme", v)
+    var timerMinutes: Int get() = sp.getInt("timer_min", 25); set(v) = sp.edit().putInt("timer_min", v).apply()
+
+    // Assistant
+    var provider: String get() = s("provider", "anthropic"); set(v) = setS("provider", v)
+    var showReplies: Boolean get() = b("ai_island", true); set(v) = setB("ai_island", v)
+    /** Pull the island down (or tap it when idle) to ask. */
+    var pullDown: Boolean get() = b("pull_down", true); set(v) = setB("pull_down", v)
+    /** Read replies aloud with the phone's text-to-speech voice. */
+    var speak: Boolean get() = b("speak", false); set(v) = setB("speak", v)
+
+    fun keyFor(p: String): String? = sp.getString("key_$p", null)?.let { Secret.unprotect(it) }?.takeIf { it.isNotBlank() }
+    fun hasKey(p: String) = sp.contains("key_$p")
+    fun setKey(p: String, k: String): Boolean {
+        val enc = Secret.protect(k.trim()) ?: return false
+        sp.edit().putString("key_$p", enc).apply()
+        return true
+    }
+    fun removeKey(p: String) = sp.edit().remove("key_$p").apply()
+    fun modelFor(p: String): String = s("model_$p", Ai.provider(p)?.defaultModel ?: "")
+    fun setModel(p: String, m: String) = setS("model_$p", m)
 
     /** Theme with OLED rules applied: true black, dimmer accents. */
     fun effectiveTheme(): Theme {
