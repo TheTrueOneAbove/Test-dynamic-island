@@ -914,7 +914,8 @@ impl AppWin {
     /// A row in a grouped card with a label on the left and a segmented control on the right.
     fn seg_row(&mut self, x: f32, y: f32, w: f32, label: &str, id: u8, labels: &[&str], sel: usize, last: bool) {
         self.r.text(label, &self.f.title, x + 16.0, y, w * 0.4, ROW, TEXT, 1.0);
-        let sw = (w * 0.5).min(90.0 * labels.len() as f32 + 6.0);
+        let widest = labels.iter().map(|l| self.r.text_width(l, &self.f.title)).fold(0.0, f32::max);
+        let sw = ((widest + 28.0) * labels.len() as f32 + 6.0).min(w * 0.6);
         self.segmented(x + w - 16.0 - sw, y + 10.0, sw, ROW - 20.0, id, labels, sel);
         if !last {
             self.sep(x, y + ROW - 0.5, w);
@@ -1089,7 +1090,7 @@ impl AppWin {
             let mat = match c.material.as_str() { "glass" => "Glass", "liquid" => "Liquid glass", _ => "Solid" };
             format!("Running  ·  {shape}  ·  {mat}")
         } else {
-            "Off. Turn it on to show the island at the top of your screen.".to_string()
+            "Off. Turn it on to show it on screen.".to_string()
         };
         let ctl_w = if c.enabled { 56.0 } else { self.r.text_width("Turn on", &self.f.title) + 48.0 };
         {
@@ -1113,7 +1114,7 @@ impl AppWin {
         let cols = if w > 620.0 { 3 } else { 2 };
         let gap = 12.0;
         let tw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-        let th = 104.0;
+        let th = 116.0;
         for (i, tile) in TILES.iter().enumerate() {
             let (tx, ty) = (x + (i % cols) as f32 * (tw + gap), y + (i / cols) as f32 * (th + gap));
             let hv = self.hover_amt(Hit::Tile(i as u8));
@@ -1123,7 +1124,7 @@ impl AppWin {
             r.fill_rrect(tx + 16.0, ty + 16.0, 32.0, 32.0, 6.0, WHITE, lk.fill_a);
             r.glyph(tile.icon, tx + 18.0, ty + 18.0, 28.0, 28.0, 15.0, TEXT, 1.0);
             r.text(tile.name, &self.f.strong, tx + 16.0, ty + 56.0, tw - 32.0, 20.0, TEXT, 1.0);
-            r.text(tile.blurb, &self.f.sub, tx + 16.0, ty + 76.0, tw - 32.0, 18.0, SUB, 1.0);
+            r.text(tile.blurb, &self.f.wrap, tx + 16.0, ty + 78.0, tw - 32.0, 34.0, SUB, 1.0);
             if let Some(tg) = tile.tog {
                 let on = self.tog_value(tg);
                 let r = &self.r;
@@ -1566,7 +1567,11 @@ impl AppWin {
             let col = if win.used >= 90.0 { RED } else if win.used >= 70.0 { ORANGE } else { ACCENT };
             r.fill_rrect(x + 16.0, ry + 40.0, (bar * win.used / 100.0).clamp(4.0, bar), 4.0, 2.0, col, 1.0);
             if let Some(t) = win.resets_at {
-                r.text(&usage::reset_label(t), &self.f.small, x + 16.0, ry + 48.0, bar, 18.0, SUB, 1.0);
+                let mut l = usage::reset_label(t);
+                if let Some(c) = l.get(..1) {
+                    l = c.to_uppercase() + &l[1..];
+                }
+                r.text(&l, &self.f.small, x + 16.0, ry + 48.0, bar, 18.0, SUB, 1.0);
             }
             if i + 1 < s.windows.len() {
                 r.fill_rrect(x + 16.0, ry + rh - 0.5, w - 32.0, 1.0, 0.0, WHITE, lk.line_a);
@@ -1852,6 +1857,10 @@ impl AppWin {
         let text = String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string();
         unsafe {
             let _ = KillTimer(Some(self.hwnd), T_CARET);
+            // Keep keyboard focus in the window (Ctrl+F, arrows, Esc) once the field closes.
+            if GetFocus() == e {
+                let _ = SetFocus(Some(self.hwnd));
+            }
             let _ = DestroyWindow(e);
         }
         if f == Some(Hit::Search) && commit {
