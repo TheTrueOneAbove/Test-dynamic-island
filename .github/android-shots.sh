@@ -24,13 +24,14 @@ adb shell am start -n $PKG/.MainActivity --es look frosted --ez enable true
 shot app_enabled 4
 adb shell input keyevent KEYCODE_HOME
 shot island_home 3
-TOP=$(adb shell dumpsys window | grep -m1 -o 'DynamicIsland.*' | head -1); echo "$TOP"
-adb shell input swipe $((W/2)) $((H/60)) $((W/2)) $((H/6)) 1200
-shot island_ask 2
+# The Quick Settings "Ask Claude" tile opens the question box; type a local command and a question.
+adb shell cmd statusbar add-tile $PKG/.AskTile
+adb shell cmd statusbar click-tile $PKG/.AskTile
+shot island_ask 3
 adb shell input text "timer%s5%sminutes"
-shot island_typed 1
+shot island_typed 1.5
 adb shell input keyevent KEYCODE_ENTER
-shot island_reply 1.2
+shot island_reply 1.5
 shot island_timer 6
 adb logcat -d > shots/logcat.txt
 if grep -q "FATAL EXCEPTION" shots/logcat.txt; then grep -A30 "FATAL EXCEPTION" shots/logcat.txt > shots/CRASH.txt; fi

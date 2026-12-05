@@ -36,6 +36,18 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:windowSoftInputMode="stateAlwaysVisible|adjustNothing" />
 
+        <!-- Quick Settings tile: swipe down, tap "Ask Claude". -->
+        <service
+            android:name=".AskTile"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_island"
+            android:label="Ask Claude"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- Hosts the overlay window. Needs only "display over other apps". -->
         <service
             android:name=".OverlayService"
