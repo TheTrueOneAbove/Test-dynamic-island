@@ -2194,6 +2194,14 @@ pub fn capture_pages(usage_demo: usage::Report) -> Vec<(String, i32, i32, Vec<u8
         c.menu_style = "frosted".into();
     }
     aw.apply_style();
+    // The bottom of the Assistant page (Screen + Voice).
+    aw.page = PAGE_AI;
+    aw.nav_s.snap(PAGE_AI as f32);
+    aw.page_s.snap(1.0);
+    aw.paint();
+    aw.scroll.snap((aw.content_h - aw.h).max(0.0));
+    shot(&mut aw, "5b_assistant_bottom".into());
+    aw.scroll.snap(0.0);
     aw.query = "glass".into();
     shot(&mut aw, "9_search".into());
     if let Some(c) = aw.cfg() {
