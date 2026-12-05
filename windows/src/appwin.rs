@@ -1,12 +1,10 @@
-//! The Dynamic Island app: a real window (opened from the Start menu / exe, the tray icon or
-//! the island's menu) with iOS-style grouped settings, AI provider keys and plan usage.
+//! The Dynamic Island app window: settings, features, the timer, AI providers and plan usage.
 //!
-//! Everything is drawn with the same Direct2D renderer as the island, so it shares fonts,
-//! colours and springs. Controls animate with critically damped springs (toggle knobs,
-//! segmented selections, the sidebar highlight, page cross-fades, smooth scrolling). The only
-//! native control is a borderless EDIT that appears over a text field while you type in it.
-//! The window and its renderer are created on open and dropped on close, so the app costs
-//! nothing while it's closed.
+//! Drawn with the same Direct2D renderer as the island. Two looks: Frosted, where the
+//! Windows 11 acrylic backdrop shows through translucent surfaces, and OLED, pure black.
+//! Controls move on critically damped springs. Text fields are drawn here as well; a native
+//! EDIT control parked outside the visible area does the typing, clipboard and IME work.
+//! The window and its renderer exist only while it's open, so it costs nothing when closed.
 use crate::anim::{Preset, Spring};
 use crate::config::{Rgb, Shape, THEMES};
 use crate::ui::Renderer;
@@ -15,10 +13,11 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+use windows::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -39,7 +38,7 @@ const PAGES: [(&str, char); 9] = [
     ("Features", '\u{E71D}'),
     ("Appearance", '\u{E790}'),
     ("Timer", '\u{E916}'),
-    ("AI assistant", '\u{E8BD}'),
+    ("Assistant", '\u{E8BD}'),
     ("Usage", '\u{E9D2}'),
     ("Shortcuts", '\u{E765}'),
     ("About", '\u{E946}'),
@@ -56,56 +55,57 @@ struct Entry {
 }
 
 const CATALOG: &[Entry] = &[
-    Entry { title: "Turn Dynamic Island on or off", sub: "Home", keys: "enable disable start stop power master activate show", page: PAGE_HOME, tog: Some(Tog::Enabled) },
-    Entry { title: "Shape: pill or notch", sub: "Island", keys: "pill notch shape flush top camera cutout", page: PAGE_ISLAND, tog: None },
-    Entry { title: "Material: solid, glass or liquid glass", sub: "Island", keys: "liquid glass frosted blur translucent transparent material solid refraction", page: PAGE_ISLAND, tog: None },
+    Entry { title: "Dynamic Island", sub: "Home", keys: "enable disable turn on off start stop power master activate show", page: PAGE_HOME, tog: Some(Tog::Enabled) },
+    Entry { title: "Shape", sub: "Island", keys: "pill notch shape flush top camera cutout", page: PAGE_ISLAND, tog: None },
+    Entry { title: "Material", sub: "Island", keys: "liquid glass frosted blur translucent transparent material solid refraction", page: PAGE_ISLAND, tog: None },
     Entry { title: "Size", sub: "Island", keys: "size bigger smaller small medium large extra scale", page: PAGE_ISLAND, tog: None },
-    Entry { title: "Hide until something plays or happens", sub: "Island › Behaviour", keys: "hide idle hidden auto appear invisible", page: PAGE_ISLAND, tog: Some(Tog::Idle) },
-    Entry { title: "Hide in fullscreen games", sub: "Island › Behaviour", keys: "game fullscreen hide", page: PAGE_ISLAND, tog: Some(Tog::Games) },
+    Entry { title: "Hide when idle", sub: "Island › Behaviour", keys: "hide idle hidden auto appear invisible", page: PAGE_ISLAND, tog: Some(Tog::Idle) },
+    Entry { title: "Hide in full-screen games", sub: "Island › Behaviour", keys: "game fullscreen full screen hide", page: PAGE_ISLAND, tog: Some(Tog::Games) },
     Entry { title: "Reduce motion", sub: "Island › Behaviour", keys: "animation motion accessibility bounce", page: PAGE_ISLAND, tog: Some(Tog::Reduce) },
     Entry { title: "Media controls", sub: "Features", keys: "music spotify youtube video play pause skip next previous now playing song", page: PAGE_FEATURES, tog: Some(Tog::FMedia) },
     Entry { title: "Notifications", sub: "Features", keys: "notify toast message alert script", page: PAGE_FEATURES, tog: Some(Tog::FNotify) },
-    Entry { title: "Volume indicator", sub: "Features", keys: "volume sound mute speaker audio hud", page: PAGE_FEATURES, tog: Some(Tog::FVolume) },
-    Entry { title: "Battery alerts", sub: "Features", keys: "battery charging power low laptop", page: PAGE_FEATURES, tog: Some(Tog::FBattery) },
-    Entry { title: "Assistant on the island", sub: "Features", keys: "ai claude ask chat hotkey ctrl alt space", page: PAGE_FEATURES, tog: Some(Tog::FAssistant) },
-    Entry { title: "Timer on the island", sub: "Features", keys: "timer countdown clock focus pomodoro", page: PAGE_FEATURES, tog: Some(Tog::FTimer) },
-    Entry { title: "Colour themes", sub: "Appearance", keys: "theme colour color aurora sunset ocean mint rose graphite classic custom accent", page: PAGE_LOOK, tog: None },
-    Entry { title: "Tint with album art / video thumbnail", sub: "Appearance › Display", keys: "tint album art dynamic accent colour", page: PAGE_LOOK, tog: Some(Tog::Tint) },
-    Entry { title: "OLED mode", sub: "Appearance › Display", keys: "oled black burn-in amoled dark", page: PAGE_LOOK, tog: Some(Tog::Oled) },
+    Entry { title: "Volume", sub: "Features", keys: "volume sound mute speaker audio hud", page: PAGE_FEATURES, tog: Some(Tog::FVolume) },
+    Entry { title: "Battery", sub: "Features", keys: "battery charging power low laptop", page: PAGE_FEATURES, tog: Some(Tog::FBattery) },
+    Entry { title: "Assistant", sub: "Features", keys: "ai claude ask chat hotkey ctrl alt space", page: PAGE_FEATURES, tog: Some(Tog::FAssistant) },
+    Entry { title: "Timer", sub: "Features", keys: "timer countdown clock focus pomodoro", page: PAGE_FEATURES, tog: Some(Tog::FTimer) },
+    Entry { title: "Window style", sub: "Appearance › Window", keys: "menu window frosted acrylic oled black dark style look transparent", page: PAGE_LOOK, tog: None },
+    Entry { title: "Window font", sub: "Appearance › Window", keys: "font typeface segoe times new roman serif text", page: PAGE_LOOK, tog: None },
+    Entry { title: "Island theme", sub: "Appearance", keys: "theme colour color aurora sunset ocean mint rose graphite classic custom accent", page: PAGE_LOOK, tog: None },
+    Entry { title: "Tint from album art", sub: "Appearance › Island", keys: "tint album art thumbnail dynamic accent colour", page: PAGE_LOOK, tog: Some(Tog::Tint) },
+    Entry { title: "OLED island", sub: "Appearance › Island", keys: "oled black burn-in amoled dark", page: PAGE_LOOK, tog: Some(Tog::Oled) },
     Entry { title: "Start a timer", sub: "Timer", keys: "timer countdown minutes focus pomodoro alarm", page: PAGE_TIMER, tog: None },
-    Entry { title: "AI provider", sub: "AI assistant", keys: "provider anthropic claude openai gpt openrouter gemini google groq mistral xai grok deepseek", page: PAGE_AI, tog: None },
-    Entry { title: "API key", sub: "AI assistant", keys: "api key token secret sk- add paste", page: PAGE_AI, tog: None },
-    Entry { title: "Model", sub: "AI assistant", keys: "model opus sonnet haiku gpt gemini llama", page: PAGE_AI, tog: None },
-    Entry { title: "Listen for “Hey Claude”", sub: "AI assistant › Voice", keys: "voice wake word hey claude microphone speech", page: PAGE_AI, tog: Some(Tog::Voice) },
-    Entry { title: "Speak replies aloud", sub: "AI assistant › Voice", keys: "speak tts read aloud voice", page: PAGE_AI, tog: Some(Tog::Speak) },
-    Entry { title: "Claude Code & Codex usage limits", sub: "Usage", keys: "usage limit rate claude code codex plan weekly 5-hour quota", page: PAGE_USAGE, tog: Some(Tog::Usage) },
+    Entry { title: "AI provider", sub: "Assistant", keys: "provider anthropic claude openai gpt openrouter gemini google groq mistral xai grok deepseek", page: PAGE_AI, tog: None },
+    Entry { title: "API key", sub: "Assistant", keys: "api key token secret sk- add paste", page: PAGE_AI, tog: None },
+    Entry { title: "Model", sub: "Assistant", keys: "model opus sonnet haiku gpt gemini llama", page: PAGE_AI, tog: None },
+    Entry { title: "Wake word “Hey Claude”", sub: "Assistant › Voice", keys: "voice wake word hey claude microphone speech listen", page: PAGE_AI, tog: Some(Tog::Voice) },
+    Entry { title: "Read replies aloud", sub: "Assistant › Voice", keys: "speak tts read aloud voice", page: PAGE_AI, tog: Some(Tog::Speak) },
+    Entry { title: "Claude Code and Codex usage", sub: "Usage", keys: "usage limit rate claude code codex plan weekly 5-hour quota", page: PAGE_USAGE, tog: Some(Tog::Usage) },
     Entry { title: "Keyboard shortcuts", sub: "Shortcuts", keys: "shortcut hotkey keyboard ctrl alt space command line notify", page: PAGE_KEYS, tog: None },
     Entry { title: "Start with Windows", sub: "About", keys: "startup autostart boot login windows", page: PAGE_ABOUT, tog: Some(Tog::Autostart) },
-    Entry { title: "Open this window when the app starts", sub: "About", keys: "launch open window app", page: PAGE_ABOUT, tog: Some(Tog::OpenOnLaunch) },
+    Entry { title: "Open this window at launch", sub: "About", keys: "launch open window app", page: PAGE_ABOUT, tog: Some(Tog::OpenOnLaunch) },
     Entry { title: "Open settings file", sub: "About", keys: "config json file advanced custom", page: PAGE_ABOUT, tog: None },
     Entry { title: "Quit Dynamic Island", sub: "About", keys: "quit exit close", page: PAGE_ABOUT, tog: None },
 ];
 
-/// Home screen tiles: name, blurb, icon, colour, page, and the switch shown on the tile.
+/// Home screen tiles: name, one-line description, icon, page, and the switch it reports.
 struct Tile {
     name: &'static str,
     blurb: &'static str,
     icon: char,
-    color: Rgb,
     page: usize,
     tog: Option<Tog>,
 }
 
 const TILES: &[Tile] = &[
-    Tile { name: "Media controls", blurb: "Now playing, play, pause and skip, right at the top.", icon: '\u{E768}', color: [1.0, 0.24, 0.62], page: PAGE_FEATURES, tog: Some(Tog::FMedia) },
-    Tile { name: "Notifications", blurb: "Messages from apps and scripts glide in.", icon: '\u{EA8F}', color: [1.0, 0.80, 0.35], page: PAGE_FEATURES, tog: Some(Tog::FNotify) },
-    Tile { name: "Volume", blurb: "A smooth volume bar whenever you change it.", icon: '\u{E767}', color: [0.20, 0.86, 1.0], page: PAGE_FEATURES, tog: Some(Tog::FVolume) },
-    Tile { name: "Battery", blurb: "Charging and low-battery alerts.", icon: '\u{E83F}', color: [0.55, 1.0, 0.45], page: PAGE_FEATURES, tog: Some(Tog::FBattery) },
-    Tile { name: "AI assistant", blurb: "Ask Claude, GPT, Gemini and more from the island.", icon: '\u{E8BD}', color: [0.56, 0.32, 1.0], page: PAGE_AI, tog: Some(Tog::FAssistant) },
-    Tile { name: "Timer", blurb: "Countdowns and focus sessions with a live ring.", icon: '\u{E916}', color: [1.0, 0.62, 0.2], page: PAGE_TIMER, tog: Some(Tog::FTimer) },
-    Tile { name: "Liquid glass", blurb: "Real refraction of whatever is behind the island.", icon: '\u{E771}', color: [0.6, 0.9, 1.0], page: PAGE_ISLAND, tog: None },
-    Tile { name: "Themes", blurb: "Seven colour themes, OLED black and album tint.", icon: '\u{E790}', color: [1.0, 0.45, 0.8], page: PAGE_LOOK, tog: None },
-    Tile { name: "Usage limits", blurb: "Claude Code and Codex limits at a glance.", icon: '\u{E9D2}', color: [0.3, 0.7, 1.0], page: PAGE_USAGE, tog: Some(Tog::Usage) },
+    Tile { name: "Media controls", blurb: "Now playing, with play, pause and skip.", icon: '\u{E768}', page: PAGE_FEATURES, tog: Some(Tog::FMedia) },
+    Tile { name: "Notifications", blurb: "Alerts from apps and scripts.", icon: '\u{EA8F}', page: PAGE_FEATURES, tog: Some(Tog::FNotify) },
+    Tile { name: "Volume", blurb: "Shows the level when it changes.", icon: '\u{E767}', page: PAGE_FEATURES, tog: Some(Tog::FVolume) },
+    Tile { name: "Battery", blurb: "Charging and low-battery alerts.", icon: '\u{E83F}', page: PAGE_FEATURES, tog: Some(Tog::FBattery) },
+    Tile { name: "Assistant", blurb: "Ask Claude, GPT, Gemini and others.", icon: '\u{E8BD}', page: PAGE_AI, tog: Some(Tog::FAssistant) },
+    Tile { name: "Timer", blurb: "Countdowns with progress on the island.", icon: '\u{E916}', page: PAGE_TIMER, tog: Some(Tog::FTimer) },
+    Tile { name: "Material", blurb: "Solid, glass or liquid glass.", icon: '\u{E771}', page: PAGE_ISLAND, tog: None },
+    Tile { name: "Themes", blurb: "Island colours, OLED and album tint.", icon: '\u{E790}', page: PAGE_LOOK, tog: None },
+    Tile { name: "Usage limits", blurb: "Claude Code and Codex plan usage.", icon: '\u{E9D2}', page: PAGE_USAGE, tog: Some(Tog::Usage) },
 ];
 
 const TIMER_PRESETS: [u32; 8] = [1, 3, 5, 10, 15, 25, 45, 60];
@@ -117,29 +117,50 @@ fn matches(e: &Entry, q: &str) -> bool {
 
 const WM_USAGE: u32 = WM_APP + 40;
 const WM_MODELS: u32 = WM_APP + 41;
-const T_AMBIENT: usize = 7;
+const T_CARET: usize = 7;
+const EM_GETSEL: u32 = 0x00B0;
+const EM_SETSEL: u32 = 0x00B1;
 
-// Neon night palette
-const BG: Rgb = [0.025, 0.018, 0.05];
-const CARD: Rgb = [0.075, 0.06, 0.13];
-const FIELD: Rgb = [0.13, 0.10, 0.21];
-const SEP: Rgb = [0.3, 0.26, 0.4];
-const TEXT: Rgb = [0.98, 0.96, 1.0];
-const SUB: Rgb = [0.70, 0.66, 0.80];
-const PINK: Rgb = [1.0, 0.24, 0.62];
-const VIOLET: Rgb = [0.56, 0.32, 1.0];
-const CYAN: Rgb = [0.20, 0.86, 1.0];
-const LIME: Rgb = [0.55, 1.0, 0.45];
-const BLUE: Rgb = VIOLET;
-const GREEN: Rgb = LIME;
-const RED: Rgb = [1.0, 0.32, 0.38];
-const ORANGE: Rgb = [1.0, 0.62, 0.2];
+// Neutral palette with a single accent.
+const TEXT: Rgb = [0.95, 0.95, 0.96];
+const SUB: Rgb = [0.64, 0.65, 0.68];
+const FAINT: Rgb = [0.45, 0.46, 0.49];
+const WHITE: Rgb = [1.0, 1.0, 1.0];
+const BLACK: Rgb = [0.0, 0.0, 0.0];
+const ACCENT: Rgb = [0.42, 0.63, 1.0];
+const ON_ACCENT: Rgb = [0.02, 0.03, 0.06];
+const RED: Rgb = [0.98, 0.42, 0.42];
+const ORANGE: Rgb = [0.98, 0.65, 0.30];
+const GREEN: Rgb = [0.36, 0.82, 0.54];
 
-const SIDEBAR: f32 = 236.0;
-const ROW: f32 = 54.0;
-/// iOS-like, critically damped UI motion.
+/// Surface tokens for one window style. White overlays keep everything neutral.
+#[derive(Clone, Copy)]
+struct Look {
+    /// Painted over the whole window (translucent when the acrylic backdrop is live).
+    base: Rgb,
+    base_a: f32,
+    side: Rgb,
+    side_a: f32,
+    card: Rgb,
+    card_a: f32,
+    /// White hairlines (card borders, separators).
+    line_a: f32,
+    /// White fill for neutral controls (tracks, secondary buttons, selected nav).
+    fill_a: f32,
+    field: Rgb,
+    field_a: f32,
+}
+
+const FROSTED: Look = Look { base: [0.06, 0.06, 0.07], base_a: 0.28, side: BLACK, side_a: 0.12, card: WHITE, card_a: 0.05, line_a: 0.08, fill_a: 0.07, field: BLACK, field_a: 0.24 };
+/// Frosted on a Windows version without the acrylic backdrop: the same surfaces on solid grey.
+const SOLID: Look = Look { base: [0.105, 0.105, 0.115], base_a: 1.0, ..FROSTED };
+const OLED: Look = Look { base: BLACK, base_a: 1.0, side: BLACK, side_a: 0.0, card: [0.055, 0.055, 0.06], card_a: 1.0, line_a: 0.07, fill_a: 0.08, field: [0.08, 0.08, 0.085], field_a: 1.0 };
+
+const SIDEBAR: f32 = 248.0;
+const ROW: f32 = 52.0;
+/// Critically damped UI motion.
 const UI: Preset = Preset::new(0.30, 1.0);
-const QUICK: Preset = Preset::new(0.20, 1.0);
+const QUICK: Preset = Preset::new(0.18, 1.0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Tog {
@@ -188,12 +209,12 @@ enum Hit {
     TurnOn,
 }
 
-/// Times New Roman throughout (with Georgia as a fallback if it's missing).
+/// One type scale. Segoe UI Variable (Segoe UI on Windows 10), or Times New Roman.
 struct Fonts {
-    hero: IDWriteTextFormat,
-    large: IDWriteTextFormat,
-    big: IDWriteTextFormat,
+    display: IDWriteTextFormat,
     h2: IDWriteTextFormat,
+    brand: IDWriteTextFormat,
+    strong: IDWriteTextFormat,
     title: IDWriteTextFormat,
     sub: IDWriteTextFormat,
     head: IDWriteTextFormat,
@@ -202,29 +223,46 @@ struct Fonts {
     num: IDWriteTextFormat,
 }
 
+fn find_family(dw: &IDWriteFactory, names: &[&str]) -> Vec<u16> {
+    let mut coll = None;
+    unsafe {
+        let _ = dw.GetSystemFontCollection(&mut coll, false);
+    }
+    if let Some(c) = coll {
+        for n in names {
+            let wn = wide(n);
+            let mut idx = 0u32;
+            let mut ex = windows::core::BOOL(0);
+            unsafe {
+                let _ = c.FindFamilyName(PCWSTR(wn.as_ptr()), &mut idx, &mut ex);
+            }
+            if ex.as_bool() {
+                return wn;
+            }
+        }
+    }
+    wide(names.last().copied().unwrap_or("Segoe UI"))
+}
+
 impl Fonts {
-    fn new(dw: &IDWriteFactory) -> Option<Fonts> {
-        let fam = {
-            let mut coll = None;
-            unsafe {
-                let _ = dw.GetSystemFontCollection(&mut coll, false);
-            }
-            let mut found = false;
-            if let Some(c) = coll {
-                let mut idx = 0u32;
-                let mut ex = windows::core::BOOL(0);
-                unsafe {
-                    let _ = c.FindFamilyName(w!("Times New Roman"), &mut idx, &mut ex);
-                }
-                found = ex.as_bool();
-            }
-            if found { w!("Times New Roman") } else { w!("Georgia") }
+    fn new(dw: &IDWriteFactory, serif: bool) -> Option<Fonts> {
+        let (disp, body, k) = if serif {
+            let f = find_family(dw, &["Times New Roman", "Georgia"]);
+            (f.clone(), f, 1.1)
+        } else {
+            (find_family(dw, &["Segoe UI Variable Display", "Segoe UI"]), find_family(dw, &["Segoe UI Variable Text", "Segoe UI"]), 1.0)
         };
-        let mk = |size: f32, weight: DWRITE_FONT_WEIGHT, style: DWRITE_FONT_STYLE, wrap: bool| -> Option<IDWriteTextFormat> {
+        let mk = |fam: &Vec<u16>, size: f32, weight: DWRITE_FONT_WEIGHT, wrap: bool| -> Option<IDWriteTextFormat> {
             unsafe {
-                let f = dw.CreateTextFormat(fam, None, weight, style, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us")).ok()?;
-                let _ = f.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
-                if !wrap {
+                let f = dw
+                    .CreateTextFormat(PCWSTR(fam.as_ptr()), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size * k, w!("en-us"))
+                    .ok()?;
+                if wrap {
+                    let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                } else {
+                    let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                    // Single-line text is centred vertically in the box it's given.
+                    let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                     if let Ok(sign) = dw.CreateEllipsisTrimmingSign(&f) {
                         let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
                         let _ = f.SetTrimming(&t, Some(&sign));
@@ -233,19 +271,19 @@ impl Fonts {
                 Some(f)
             }
         };
-        let n = DWRITE_FONT_STYLE_NORMAL;
-        let it = DWRITE_FONT_STYLE_ITALIC;
+        let semi = DWRITE_FONT_WEIGHT_SEMI_BOLD;
+        let reg = DWRITE_FONT_WEIGHT_NORMAL;
         Some(Fonts {
-            hero: mk(46.0, DWRITE_FONT_WEIGHT_BOLD, it, false)?,
-            large: mk(40.0, DWRITE_FONT_WEIGHT_BOLD, it, false)?,
-            big: mk(22.0, DWRITE_FONT_WEIGHT_BOLD, it, false)?,
-            h2: mk(24.0, DWRITE_FONT_WEIGHT_BOLD, n, false)?,
-            title: mk(17.5, DWRITE_FONT_WEIGHT_NORMAL, n, false)?,
-            sub: mk(15.0, DWRITE_FONT_WEIGHT_NORMAL, n, false)?,
-            head: mk(14.0, DWRITE_FONT_WEIGHT_BOLD, it, false)?,
-            small: mk(13.0, DWRITE_FONT_WEIGHT_NORMAL, n, false)?,
-            wrap: mk(14.5, DWRITE_FONT_WEIGHT_NORMAL, n, true)?,
-            num: mk(84.0, DWRITE_FONT_WEIGHT_BOLD, n, false)?,
+            display: mk(&disp, 28.0, semi, false)?,
+            h2: mk(&disp, 18.0, semi, false)?,
+            brand: mk(&disp, 15.0, semi, false)?,
+            strong: mk(&body, 14.0, semi, false)?,
+            title: mk(&body, 14.0, reg, false)?,
+            sub: mk(&body, 13.0, reg, false)?,
+            head: mk(&body, 13.0, semi, false)?,
+            small: mk(&body, 12.0, reg, false)?,
+            wrap: mk(&body, 13.0, reg, true)?,
+            num: mk(&disp, 60.0, if serif { reg } else { DWRITE_FONT_WEIGHT_LIGHT }, false)?,
         })
     }
 }
@@ -262,8 +300,12 @@ pub struct AppWin {
     hits: Vec<([f32; 4], Hit)>,
     hover: Option<Hit>,
     hovers: HashMap<Hit, Spring>,
-    t0: std::time::Instant,
     f: Fonts,
+    serif: bool,
+    look: Look,
+    oled: bool,
+    /// The acrylic backdrop is live behind the window.
+    frosted_live: bool,
     pressed: Option<Hit>,
     togs: HashMap<Tog, Spring>,
     segs: HashMap<u8, Spring>,
@@ -271,8 +313,7 @@ pub struct AppWin {
     content_h: f32,
     edit: HWND,
     edit_field: Option<Hit>,
-    edit_font: HFONT,
-    edit_brush: HBRUSH,
+    caret_t: std::time::Instant,
     status: Option<(String, bool)>,
     models: Vec<String>,
     testing: bool,
@@ -300,6 +341,34 @@ fn lerp(a: Rgb, b: Rgb, t: f32) -> Rgb {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
+fn dwm_set<T>(hwnd: HWND, attr: i32, v: &T) -> bool {
+    unsafe { DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(attr), v as *const T as *const c_void, std::mem::size_of::<T>() as u32).is_ok() }
+}
+
+/// Window chrome for a style. Frosted asks DWM for the acrylic backdrop (Windows 11 22H2 and
+/// later) and lets it show through the whole window; returns whether that worked. Otherwise the
+/// window is opaque and the title bar matches it.
+fn set_backdrop(hwnd: HWND, frosted: bool) -> bool {
+    dwm_set(hwnd, 20, &1i32); // dark title bar
+    dwm_set(hwnd, 33, &2i32); // rounded corners
+    if frosted && dwm_set(hwnd, 38, &3i32) {
+        let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
+        unsafe {
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
+        }
+        dwm_set(hwnd, 35, &0xFFFF_FFFFu32); // default caption: the backdrop runs through it
+        return true;
+    }
+    dwm_set(hwnd, 38, &1i32);
+    let m = MARGINS::default();
+    unsafe {
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
+    }
+    let cap: u32 = if frosted { 0x001D_1B1B } else { 0 };
+    dwm_set(hwnd, 35, &cap);
+    false
+}
+
 /// Show the app (creating it if needed) and optionally jump to a page.
 pub fn open(page: Option<usize>) {
     unsafe {
@@ -324,7 +393,7 @@ pub fn open(page: Option<usize>) {
         };
         RegisterClassW(&wc);
         let (mon, dpi) = crate::app::monitor_info(None);
-        let (w, h) = ((900.0 * dpi) as i32, (640.0 * dpi) as i32);
+        let (w, h) = ((960.0 * dpi) as i32, (660.0 * dpi) as i32);
         let x = mon.left + ((mon.right - mon.left) - w) / 2;
         let y = mon.top + ((mon.bottom - mon.top) - h) / 2;
         let Ok(hwnd) = CreateWindowExW(
@@ -337,20 +406,15 @@ pub fn open(page: Option<usize>) {
         ) else {
             return;
         };
-        // Dark title bar that matches the window, rounded corners (Windows 11).
-        let on: i32 = 1;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(20), &on as *const _ as *const c_void, 4);
-        let cap: u32 = 0x0000_0000;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(35), &cap as *const _ as *const c_void, 4);
-        let round: i32 = 2;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(33), &round as *const _ as *const c_void, 4);
         let Some(mut aw) = AppWin::new(hwnd, false) else {
             let _ = DestroyWindow(hwnd);
             return;
         };
         if let Some(p) = page {
             aw.page = p;
+            aw.nav_s.snap(p as f32);
         }
+        aw.apply_style();
         WIN = Box::into_raw(Box::new(aw));
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
@@ -370,23 +434,39 @@ pub fn tick() {
     }
 }
 
-/// Enter/Escape in the text field.
+/// Keys typed into the text field: Enter commits, Escape cancels, Ctrl+A selects all.
+/// Everything else goes to the EDIT control; the field is redrawn right after.
 pub fn pretranslate(m: &MSG) -> bool {
     let Some(a) = get() else { return false };
-    if a.edit.is_invalid() || m.hwnd != a.edit || m.message != WM_KEYDOWN {
+    if a.edit.is_invalid() || m.hwnd != a.edit {
         return false;
     }
-    if m.wParam.0 == VK_RETURN.0 as usize {
-        a.end_edit(true);
-        return true;
-    }
-    if m.wParam.0 == VK_ESCAPE.0 as usize {
-        if a.edit_field == Some(Hit::Search) {
-            a.query.clear();
+    if m.message == WM_KEYDOWN {
+        if m.wParam.0 == VK_RETURN.0 as usize {
+            a.end_edit(true);
+            a.paint();
+            return true;
         }
-        a.end_edit(false);
-        a.paint();
-        return true;
+        if m.wParam.0 == VK_ESCAPE.0 as usize {
+            if a.edit_field == Some(Hit::Search) {
+                a.query.clear();
+            }
+            a.end_edit(false);
+            a.paint();
+            return true;
+        }
+        if m.wParam.0 == 'A' as usize && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+            unsafe {
+                SendMessageW(a.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+            }
+            a.caret_t = std::time::Instant::now();
+            a.paint();
+            return true;
+        }
+    }
+    if matches!(m.message, WM_KEYDOWN | WM_KEYUP | WM_CHAR) {
+        a.caret_t = std::time::Instant::now();
+        a.animating = true;
     }
     false
 }
@@ -394,7 +474,7 @@ pub fn pretranslate(m: &MSG) -> bool {
 impl AppWin {
     fn new(hwnd: HWND, offscreen: bool) -> Option<AppWin> {
         let (scale, w, h) = if offscreen {
-            (1.0, 900.0, 640.0)
+            (1.0, 960.0, 660.0)
         } else {
             let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
             let mut rc = RECT::default();
@@ -404,7 +484,8 @@ impl AppWin {
             (dpi, (rc.right as f32 / dpi).max(200.0), (rc.bottom as f32 / dpi).max(200.0))
         };
         let r = Renderer::new(w, h, scale, false).ok()?;
-        let f = Fonts::new(&r.dw)?;
+        let serif = crate::app().map_or(false, |a| a.cfg.menu_font == "serif");
+        let f = Fonts::new(&r.dw, serif)?;
         let page = 0;
         Some(AppWin {
             hwnd,
@@ -418,8 +499,11 @@ impl AppWin {
             hits: Vec::new(),
             hover: None,
             hovers: HashMap::new(),
-            t0: std::time::Instant::now(),
             f,
+            serif,
+            look: FROSTED,
+            oled: false,
+            frosted_live: false,
             pressed: None,
             togs: HashMap::new(),
             segs: HashMap::new(),
@@ -427,8 +511,7 @@ impl AppWin {
             content_h: 0.0,
             edit: HWND::default(),
             edit_field: None,
-            edit_font: HFONT::default(),
-            edit_brush: HBRUSH::default(),
+            caret_t: std::time::Instant::now(),
             status: None,
             models: Vec::new(),
             testing: false,
@@ -440,6 +523,29 @@ impl AppWin {
             offscreen,
             query: String::new(),
         })
+    }
+
+    /// Apply the configured window style and font.
+    fn apply_style(&mut self) {
+        let (oled, serif) = self.cfg().map_or((false, false), |c| (c.menu_style == "oled", c.menu_font == "serif"));
+        self.oled = oled;
+        if !self.offscreen {
+            self.frosted_live = set_backdrop(self.hwnd, !oled);
+        }
+        self.look = if oled {
+            OLED
+        } else if self.frosted_live || self.offscreen {
+            FROSTED
+        } else {
+            SOLID
+        };
+        if serif != self.serif {
+            if let Some(f) = Fonts::new(&self.r.dw, serif) {
+                self.f = f;
+                self.serif = serif;
+            }
+        }
+        self.animating = true;
     }
 
     fn go(&mut self, p: usize) {
@@ -494,11 +600,15 @@ impl AppWin {
             return;
         }
         if let Ok(r) = Renderer::new(w, h, dpi, false) {
+            if let Some(f) = Fonts::new(&r.dw, self.serif) {
+                self.f = f;
+            }
             self.r = r;
             self.scale = dpi;
             self.w = w;
             self.h = h;
-            self.end_edit(true);
+            let max = (self.content_h - self.h).max(0.0);
+            self.scroll.snap(self.scroll.target.min(max));
             self.paint();
         }
     }
@@ -506,7 +616,7 @@ impl AppWin {
     // ---------- springs ----------
     fn tog_spring(&mut self, t: Tog, on: bool) -> f32 {
         let v = if on { 1.0 } else { 0.0 };
-        let s = self.togs.entry(t).or_insert_with(|| Spring::with(v, Preset::new(0.26, 1.0)));
+        let s = self.togs.entry(t).or_insert_with(|| Spring::with(v, Preset::new(0.24, 1.0)));
         if s.target != v {
             s.set(v);
         }
@@ -515,7 +625,7 @@ impl AppWin {
 
     fn seg_spring(&mut self, id: u8, sel: usize) -> f32 {
         let v = sel as f32;
-        let s = self.segs.entry(id).or_insert_with(|| Spring::with(v, Preset::new(0.30, 1.0)));
+        let s = self.segs.entry(id).or_insert_with(|| Spring::with(v, Preset::new(0.28, 1.0)));
         if s.target != v {
             s.set(v);
         }
@@ -527,7 +637,6 @@ impl AppWin {
         let dt = if self.offscreen { 1.0 } else { now.duration_since(self.last).as_secs_f32().clamp(0.0, 1.0 / 30.0) };
         self.last = now;
         let mut moving = false;
-        // Hover glows fade in and out on their own springs.
         for (id, s) in self.hovers.iter_mut() {
             let want = if self.hover == Some(*id) { 1.0 } else { 0.0 };
             if s.target != want {
@@ -535,24 +644,15 @@ impl AppWin {
             }
         }
         self.hovers.retain(|id, s| self.hover == Some(*id) || !s.settled_eps(0.002) || s.x > 0.002);
-        for s in self.hovers.values_mut() {
-            if self.offscreen {
-                s.finish();
-            } else {
-                s.step(dt);
-            }
-            moving |= !s.settled_eps(0.002);
-        }
-        for s in [&mut self.page_s, &mut self.nav_s, &mut self.scroll] {
-            if self.offscreen {
-                s.finish();
-            } else {
-                s.step(dt);
-            }
-            moving |= !s.settled_eps(0.002);
-        }
-        for s in self.togs.values_mut().chain(self.segs.values_mut()) {
-            if self.offscreen {
+        let off = self.offscreen;
+        let springs = self
+            .hovers
+            .values_mut()
+            .chain(self.togs.values_mut())
+            .chain(self.segs.values_mut())
+            .chain([&mut self.page_s, &mut self.nav_s, &mut self.scroll]);
+        for s in springs {
+            if off {
                 s.finish();
             } else {
                 s.step(dt);
@@ -589,52 +689,51 @@ impl AppWin {
         self.hits.push(([x, y, w, h], id));
     }
 
-    /// 0..1 hover glow for an element (fades in and out), a little more while pressed.
+    /// 0..1 hover amount for an element (fades in and out).
     fn hover_amt(&self, id: Hit) -> f32 {
-        let v = self.hovers.get(&id).map_or(0.0, |s| s.x.clamp(0.0, 1.0));
-        if self.pressed == Some(id) {
-            v * 1.4
+        self.hovers.get(&id).map_or(0.0, |s| s.x.clamp(0.0, 1.0))
+    }
+
+    fn pressed_amt(&self, id: Hit) -> f32 {
+        if self.pressed == Some(id) && self.hover == Some(id) {
+            1.0
         } else {
-            v
+            0.0
         }
     }
 
-    /// Seconds since the window opened (drives the ambient colour drift).
-    fn t(&self) -> f32 {
-        if self.offscreen {
-            2.0
-        } else {
-            self.t0.elapsed().as_secs_f32()
-        }
-    }
-
-    /// The neon gradient, slowly cycling.
-    fn neon(&self) -> [(f32, Rgb, f32); 3] {
-        let k = (self.t() * 0.35).sin() * 0.5 + 0.5;
-        [(0.0, lerp(PINK, VIOLET, k * 0.5), 1.0), (0.5, VIOLET, 1.0), (1.0, lerp(CYAN, PINK, k * 0.35), 1.0)]
+    /// --capture has no desktop behind it: stand in a soft wallpaper so the frosted
+    /// screenshots show roughly what acrylic looks like.
+    fn demo_backdrop(&self) {
+        let (w, h) = (self.w, self.h);
+        let blobs = [
+            (w * 0.18, h * 0.22, w * 0.50, [0.30, 0.45, 0.80], 0.85),
+            (w * 0.88, h * 0.82, w * 0.55, [0.55, 0.40, 0.68], 0.70),
+            (w * 0.62, h * 0.05, w * 0.42, [0.25, 0.60, 0.70], 0.55),
+        ];
+        self.r.ambient(w, h, [0.12, 0.14, 0.22], &blobs);
+        // Acrylic's own dark luminosity layer.
+        self.r.fill_rrect(0.0, 0.0, w, h, 0.0, [0.03, 0.03, 0.04], 0.55);
     }
 
     fn draw(&mut self) {
         let (w, h) = (self.w, self.h);
-        let t = self.t();
-        // Ambient: three big colour fields drifting slowly behind everything.
-        let blobs = [
-            (w * (0.22 + 0.07 * (t * 0.13).sin()), h * (0.18 + 0.08 * (t * 0.17).cos()), w * 0.55, PINK, 0.42),
-            (w * (0.86 + 0.06 * (t * 0.11).cos()), h * (0.88 + 0.07 * (t * 0.15).sin()), w * 0.60, CYAN, 0.36),
-            (w * (0.58 + 0.10 * (t * 0.09).sin()), h * (0.45 + 0.10 * (t * 0.12).sin()), w * 0.45, VIOLET, 0.38),
-        ];
-        self.r.ambient(w, h, BG, &blobs);
+        let lk = self.look;
+        if self.offscreen && !self.oled {
+            self.demo_backdrop();
+        }
+        self.r.fill_rrect(0.0, 0.0, w, h, 0.0, lk.base, lk.base_a);
         self.draw_sidebar();
-        // Page: cross-fade with a short slide in from the right.
+        // Page: fade in with a short rise.
         let p = self.page_s.x.clamp(0.0, 1.0);
-        let x0 = SIDEBAR + 44.0 + (1.0 - p) * 28.0;
-        let cw = (w - SIDEBAR - 88.0).clamp(300.0, 760.0);
+        let x0 = SIDEBAR + 40.0;
+        let cw = (w - SIDEBAR - 80.0).clamp(320.0, 760.0);
         self.r.clip(SIDEBAR, 0.0, w - SIDEBAR, h);
         let faded = p < 0.999;
         if faded {
-            self.r.push_opacity(p * p);
+            self.r.push_opacity(p);
         }
-        let y0 = 36.0 - self.scroll.x;
+        let y0 = 30.0 + (1.0 - p) * 10.0 - self.scroll.x;
         let end = if !self.query.trim().is_empty() {
             self.page_results(x0, y0, cw)
         } else {
@@ -650,7 +749,7 @@ impl AppWin {
                 _ => self.page_about(x0, y0, cw),
             }
         };
-        self.content_h = end - y0 + 48.0;
+        self.content_h = end - y0 + 40.0;
         if faded {
             self.r.pop_opacity();
         }
@@ -658,48 +757,43 @@ impl AppWin {
         if over > 1.0 {
             let th = (h * h / self.content_h).max(40.0);
             let ty = (self.scroll.x / over).clamp(0.0, 1.0) * (h - th - 12.0) + 6.0;
-            let g = self.neon();
-            self.r.fill_rrect_grad(w - 7.0, ty, 3.5, th, 1.75, &g, (0.0, ty), (0.0, ty + th));
+            self.r.fill_rrect(w - 7.0, ty, 3.0, th, 1.5, WHITE, 0.22);
         }
         self.r.unclip();
     }
 
     fn draw_sidebar(&mut self) {
-        let h = self.h;
-        let g = self.neon();
-        let r = &self.r;
-        r.fill_rrect(0.0, 0.0, SIDEBAR, h, 0.0, [0.02, 0.015, 0.045], 0.62);
-        r.fill_rrect_grad(SIDEBAR - 1.0, 0.0, 1.0, h, 0.0, &[(0.0, PINK, 0.5), (0.5, VIOLET, 0.25), (1.0, CYAN, 0.5)], (0.0, 0.0), (0.0, h));
-        // Brand.
-        r.glow(40.0, 36.0, 34.0, 18.0, PINK, 0.35);
-        r.fill_rrect(22.0, 30.0, 36.0, 13.0, 6.5, [0.0; 3], 1.0);
-        r.stroke_rrect_grad(22.0, 30.0, 36.0, 13.0, 6.5, &g, (22.0, 0.0), (58.0, 0.0), 1.2);
-        r.text_grad("Dynamic Island", &self.f.big, 68.0, 22.0, SIDEBAR - 72.0, 30.0, &g, 140.0);
-        // Search.
-        let (sx, sy, sw, sh) = (14.0, 66.0, SIDEBAR - 28.0, 36.0);
-        let hv = self.hover_amt(Hit::Search).max(if self.edit_field == Some(Hit::Search) { 1.0 } else { 0.0 });
-        r.fill_rrect(sx, sy, sw, sh, 18.0, FIELD, 0.85);
-        r.stroke_rrect_grad(sx, sy, sw, sh, 18.0, &[(0.0, PINK, 0.25 + 0.6 * hv), (1.0, CYAN, 0.25 + 0.6 * hv)], (sx, 0.0), (sx + sw, 0.0), 1.0);
-        r.glyph('\u{E721}', sx + 6.0, sy + 4.0, 28.0, 28.0, 13.0, lerp(SUB, TEXT, hv), 1.0);
-        if self.edit_field != Some(Hit::Search) {
-            let (txt, c) = if self.query.is_empty() { ("Search everything…", SUB) } else { (self.query.as_str(), TEXT) };
-            r.text(txt, &self.f.sub, sx + 34.0, sy + 8.0, sw - 62.0, 20.0, c, 1.0);
+        let (h, lk) = (self.h, self.look);
+        {
+            let r = &self.r;
+            if lk.side_a > 0.0 {
+                r.fill_rrect(0.0, 0.0, SIDEBAR, h, 0.0, lk.side, lk.side_a);
+            }
+            r.fill_rrect(SIDEBAR - 1.0, 0.0, 1.0, h, 0.0, WHITE, lk.line_a);
+            // Brand: a small island and the name.
+            r.fill_rrect(20.0, 28.0, 28.0, 10.0, 5.0, BLACK, 1.0);
+            r.stroke_rrect(20.5, 28.5, 27.0, 9.0, 4.5, WHITE, 0.4, 1.0);
+            r.text("Dynamic Island", &self.f.brand, 58.0, 21.0, SIDEBAR - 72.0, 24.0, TEXT, 1.0);
         }
-        self.hit(sx, sy, sw, sh, Hit::Search);
-        if !self.query.is_empty() {
-            self.r.glyph('\u{E711}', sx + sw - 32.0, sy + 4.0, 28.0, 28.0, 10.0, SUB, 1.0);
+        // Search.
+        let (sx, sy, sw, sh) = (12.0, 60.0, SIDEBAR - 24.0, 34.0);
+        let q = self.query.clone();
+        self.field(sx, sy, sw, sh, Hit::Search, "Search settings", &q, false, Some('\u{E721}'));
+        if !q.is_empty() {
+            let hv = self.hover_amt(Hit::ClearSearch);
+            self.r.fill_rrect(sx + sw - 30.0, sy + 5.0, 24.0, 24.0, 4.0, WHITE, 0.08 * hv);
+            self.r.glyph('\u{E711}', sx + sw - 32.0, sy + 3.0, 28.0, 28.0, 10.0, lerp(SUB, TEXT, hv), 1.0);
             self.hit(sx + sw - 32.0, sy, 32.0, sh, Hit::ClearSearch);
         }
-        // Navigation with a glowing gradient indicator that glides between items.
-        let top = 120.0;
-        let step = 40.0;
+        // Navigation: the selection and its accent bar glide between items.
+        let (top, step, ih) = (110.0, 38.0, 34.0);
         let searching = !self.query.trim().is_empty();
         if !searching {
-            let sel_y = top + self.nav_s.x * step;
-            let r = &self.r;
-            r.glow(SIDEBAR / 2.0, sel_y + 18.0, SIDEBAR * 0.55, 30.0, VIOLET, 0.35);
-            r.fill_rrect_grad(14.0, sel_y, SIDEBAR - 28.0, 36.0, 12.0, &[(0.0, PINK, 0.9), (1.0, VIOLET, 0.75)], (14.0, 0.0), (SIDEBAR - 14.0, 0.0));
-            r.stroke_rrect(14.0, sel_y, SIDEBAR - 28.0, 36.0, 12.0, TEXT, 0.25, 1.0);
+            let y = top + self.nav_s.x * step;
+            let v = (self.nav_s.target - self.nav_s.x).abs().min(1.0);
+            let bh = 16.0 + 8.0 * v;
+            self.r.fill_rrect(12.0, y, SIDEBAR - 24.0, ih, 6.0, WHITE, lk.fill_a);
+            self.r.fill_rrect(12.0, y + (ih - bh) / 2.0, 3.0, bh, 1.5, ACCENT, 1.0);
         }
         for (i, (name, icon)) in PAGES.iter().enumerate() {
             let y = top + i as f32 * step;
@@ -707,148 +801,212 @@ impl AppWin {
             let on = if searching { 0.0 } else { (1.0 - (self.nav_s.x - i as f32).abs()).clamp(0.0, 1.0) };
             let r = &self.r;
             if hv > 0.0 {
-                r.fill_rrect(14.0, y, SIDEBAR - 28.0, 36.0, 12.0, TEXT, 0.07 * hv * (1.0 - on));
+                r.fill_rrect(12.0, y, SIDEBAR - 24.0, ih, 6.0, WHITE, lk.fill_a * 0.6 * hv * (1.0 - on));
             }
-            let c = lerp(lerp(SUB, TEXT, hv), TEXT, on);
-            let dx = 3.0 * hv * (1.0 - on);
-            r.glyph(*icon, 24.0 + dx, y + 4.0, 28.0, 28.0, 15.0, c, 1.0);
-            r.text(name, &self.f.title, 58.0 + dx, y + 7.0, SIDEBAR - 72.0, 24.0, c, 1.0);
-            self.hit(14.0, y, SIDEBAR - 28.0, 36.0, Hit::Nav(i));
+            let c = lerp(lerp(SUB, TEXT, hv * 0.7), TEXT, on);
+            r.glyph(*icon, 22.0, y + 3.0, 28.0, 28.0, 14.0, c, 1.0);
+            r.text(name, &self.f.title, 58.0, y, SIDEBAR - 72.0, ih, c, 1.0);
+            self.hit(12.0, y, SIDEBAR - 24.0, ih, Hit::Nav(i));
         }
+        // Status.
         let on = self.cfg().map_or(false, |c| c.enabled);
         let r = &self.r;
-        let (dot, label) = if on { (LIME, "Island is on") } else { ([0.55, 0.5, 0.6], "Island is off") };
-        r.glow(30.0, h - 30.0, 14.0, 14.0, dot, if on { 0.6 } else { 0.0 });
-        r.fill_ellipse(30.0, h - 30.0, 4.0, dot, 1.0);
-        r.text(label, &self.f.small, 42.0, h - 39.0, SIDEBAR - 60.0, 18.0, SUB, 1.0);
+        r.fill_ellipse(27.0, h - 27.0, 3.5, if on { GREEN } else { FAINT }, 1.0);
+        r.text(if on { "Island on" } else { "Island off" }, &self.f.small, 38.0, h - 37.0, 120.0, 20.0, SUB, 1.0);
+        let v = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let vw = r.text_width(&v, &self.f.small);
+        r.text(&v, &self.f.small, SIDEBAR - 18.0 - vw, h - 37.0, vw + 2.0, 20.0, FAINT, 1.0);
     }
 
+    // ---------- components ----------
     fn title(&self, s: &str, x: f32, y: f32) -> f32 {
-        let g = self.neon();
-        self.r.text_grad(s, &self.f.large, x, y, 700.0, 50.0, &g, self.r.text_width(s, &self.f.large).max(120.0));
-        y + 62.0
+        self.r.text(s, &self.f.display, x, y, 700.0, 40.0, TEXT, 1.0);
+        y + 58.0
     }
 
     fn header(&self, s: &str, x: f32, y: f32) -> f32 {
-        self.r.text(s, &self.f.head, x + 4.0, y, 600.0, 22.0, lerp(SUB, TEXT, 0.35), 1.0);
+        self.r.text(s, &self.f.head, x + 2.0, y, 600.0, 20.0, SUB, 1.0);
         y + 28.0
     }
 
+    /// Explanatory text under a group. Returns the y after it.
     fn footer(&self, s: &str, x: f32, y: f32, w: f32) -> f32 {
-        let hgt = self.r.measure(s, &self.f.wrap, w - 12.0);
-        self.r.text(s, &self.f.wrap, x + 6.0, y + 8.0, w - 12.0, hgt + 4.0, SUB, 1.0);
-        y + hgt + 16.0
+        let hgt = self.r.measure(s, &self.f.wrap, w - 4.0);
+        self.r.text(s, &self.f.wrap, x + 2.0, y + 8.0, w - 4.0, hgt + 4.0, SUB, 1.0);
+        y + hgt + 18.0
     }
 
-    /// Frosted neon card: dark glass, a gradient hairline border, and a glow when hovered.
     fn card(&self, x: f32, y: f32, w: f32, h: f32) {
         self.card_hv(x, y, w, h, 0.0);
     }
 
     fn card_hv(&self, x: f32, y: f32, w: f32, h: f32, hv: f32) {
+        let lk = self.look;
         let r = &self.r;
-        if hv > 0.01 {
-            r.glow(x + w / 2.0, y + h / 2.0, w * 0.62, h * 0.9 + 30.0, VIOLET, 0.22 * hv);
+        r.fill_rrect(x, y, w, h, 8.0, lk.card, lk.card_a);
+        if hv > 0.0 {
+            r.fill_rrect(x, y, w, h, 8.0, WHITE, 0.035 * hv);
         }
-        r.fill_rrect(x, y, w, h, 16.0, CARD, 0.70);
-        r.fill_rrect_grad(x, y, w, h * 0.5, 16.0, &[(0.0, TEXT, 0.035 + 0.03 * hv), (1.0, TEXT, 0.0)], (0.0, y), (0.0, y + h * 0.5));
-        let a = 0.22 + 0.55 * hv;
-        r.stroke_rrect_grad(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 15.5, &[(0.0, PINK, a), (0.5, VIOLET, a * 0.6), (1.0, CYAN, a)], (x, y), (x + w, y + h), 1.0);
+        r.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 7.5, WHITE, lk.line_a + 0.04 * hv, 1.0);
     }
 
     fn sep(&self, x: f32, y: f32, w: f32) {
-        self.r.fill_rrect_grad(x + 18.0, y, w - 36.0, 0.7, 0.0, &[(0.0, TEXT, 0.0), (0.5, TEXT, 0.12), (1.0, TEXT, 0.0)], (x, 0.0), (x + w, 0.0));
+        self.r.fill_rrect(x + 16.0, y, w - 32.0, 1.0, 0.0, WHITE, self.look.line_a);
+    }
+
+    /// Hover wash for one row of a grouped card.
+    fn row_hover(&self, x: f32, y: f32, w: f32, h: f32, hv: f32) {
+        if hv > 0.0 {
+            self.r.fill_rrect(x + 4.0, y + 4.0, w - 8.0, h - 8.0, 5.0, WHITE, 0.04 * hv);
+        }
     }
 
     fn toggle_row(&mut self, x: f32, y: f32, w: f32, label: &str, t: Tog, on: bool, last: bool) {
         let k = self.tog_spring(t, on);
         let hv = self.hover_amt(Hit::Tog(t));
-        let r = &self.r;
-        if hv > 0.0 {
-            r.fill_rrect_grad(x + 4.0, y + 3.0, w - 8.0, ROW - 6.0, 12.0, &[(0.0, PINK, 0.10 * hv), (1.0, CYAN, 0.0)], (x, 0.0), (x + w, 0.0));
-        }
-        r.text(label, &self.f.title, x + 20.0 + 3.0 * hv, y + 14.0, w - 110.0, 24.0, TEXT, 1.0);
-        self.switch(x + w - 70.0, y + (ROW - 30.0) / 2.0, k, hv);
+        self.row_hover(x, y, w, ROW, hv);
+        self.r.text(label, &self.f.title, x + 16.0, y, w - 100.0, ROW, TEXT, 1.0);
+        self.switch(x + w - 56.0, y + (ROW - 20.0) / 2.0, k, hv);
         if !last {
-            self.sep(x, y + ROW - 0.6, w);
+            self.sep(x, y + ROW - 0.5, w);
         }
         self.hit(x, y, w, ROW, Hit::Tog(t));
     }
 
-    /// Neon switch: the track fills with the gradient and glows; the knob glides and squashes.
+    /// Toggle switch: outlined when off, filled with the accent when on.
     fn switch(&self, tx: f32, ty: f32, k: f32, hv: f32) {
         let r = &self.r;
-        let (tw, th) = (52.0, 30.0);
+        let (tw, th) = (40.0, 20.0);
         let kk = k.clamp(0.0, 1.0);
-        if kk > 0.01 {
-            r.glow(tx + tw / 2.0, ty + th / 2.0, tw * 0.9, th * 1.1, PINK, 0.45 * kk);
+        r.fill_rrect(tx, ty, tw, th, th / 2.0, WHITE, (0.04 + 0.04 * hv) * (1.0 - kk));
+        r.stroke_rrect(tx + 0.5, ty + 0.5, tw - 1.0, th - 1.0, th / 2.0 - 0.5, SUB, 0.8 * (1.0 - kk), 1.0);
+        if kk > 0.0 {
+            r.fill_rrect(tx, ty, tw, th, th / 2.0, lerp(ACCENT, WHITE, 0.08 * hv), kk);
         }
-        r.fill_rrect(tx, ty, tw, th, th / 2.0, FIELD, 1.0);
-        r.stroke_rrect(tx, ty, tw, th, th / 2.0, TEXT, 0.12 + 0.1 * hv, 1.0);
-        if kk > 0.01 {
-            r.fill_rrect_grad(tx, ty, tw, th, th / 2.0, &[(0.0, PINK, kk), (1.0, VIOLET, kk)], (tx, 0.0), (tx + tw, 0.0));
-        }
-        let stretch = (1.0 - (2.0 * k - 1.0).abs()).clamp(0.0, 1.0) * 7.0;
-        let kw = th - 6.0 + stretch;
-        let kx = tx + 3.0 + (tw - 6.0 - kw) * kk;
-        r.fill_rrect(kx, ty + 4.5, kw, th - 6.0, (th - 6.0) / 2.0, [0.0; 3], 0.3);
-        r.fill_rrect(kx, ty + 3.0, kw, th - 6.0, (th - 6.0) / 2.0, TEXT, 1.0);
+        let rad = 6.0 + 1.0 * hv;
+        let kx = tx + 10.0 + (tw - 20.0) * k;
+        r.fill_ellipse(kx, ty + th / 2.0, rad, lerp(lerp(SUB, TEXT, 0.5 * hv), ON_ACCENT, kk), 1.0);
     }
 
-    fn segmented(&mut self, x: f32, y: f32, w: f32, id: u8, labels: &[&str], sel: usize) {
+    fn segmented(&mut self, x: f32, y: f32, w: f32, h: f32, id: u8, labels: &[&str], sel: usize) {
         let s = self.seg_spring(id, sel);
+        let lk = self.look;
         let n = labels.len() as f32;
-        let h = 42.0;
-        let sw = (w - 8.0) / n;
+        let sw = (w - 6.0) / n;
         let r = &self.r;
-        r.fill_rrect(x, y, w, h, 21.0, CARD, 0.75);
-        r.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 20.5, TEXT, 0.10, 1.0);
-        let sx = x + 4.0 + s * sw;
-        r.glow(sx + sw / 2.0, y + h / 2.0, sw * 0.7, h, PINK, 0.35);
-        r.fill_rrect_grad(sx, y + 4.0, sw, h - 8.0, 17.0, &[(0.0, PINK, 1.0), (1.0, VIOLET, 1.0)], (sx, 0.0), (sx + sw, 0.0));
-        r.fill_rrect_grad(sx, y + 4.0, sw, (h - 8.0) / 2.0, 17.0, &[(0.0, TEXT, 0.22), (1.0, TEXT, 0.0)], (0.0, y + 4.0), (0.0, y + h / 2.0));
+        r.fill_rrect(x, y, w, h, 6.0, lk.field, lk.field_a);
+        r.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 5.5, WHITE, lk.line_a, 1.0);
+        let sx = x + 3.0 + s * sw;
+        r.fill_rrect(sx, y + 3.0, sw, h - 6.0, 4.0, WHITE, 0.11);
+        r.stroke_rrect(sx + 0.5, y + 3.5, sw - 1.0, h - 7.0, 3.5, WHITE, 0.08, 1.0);
         for (i, l) in labels.iter().enumerate() {
-            let cx = x + 4.0 + i as f32 * sw;
+            let cx = x + 3.0 + i as f32 * sw;
             let hv = self.hover_amt(Hit::Seg(id, i as u8));
-            let tw = r.text_width(l, &self.f.sub);
             let on = (1.0 - (s - i as f32).abs()).clamp(0.0, 1.0);
-            r.text(l, &self.f.sub, cx + (sw - tw) / 2.0, y + 11.0, tw + 2.0, 20.0, lerp(lerp(SUB, TEXT, hv), TEXT, on), 1.0);
+            let tw = r.text_width(l, &self.f.title).min(sw - 12.0);
+            r.text(l, &self.f.title, cx + (sw - tw) / 2.0, y, tw + 2.0, h, lerp(lerp(SUB, TEXT, hv * 0.7), TEXT, on), 1.0);
         }
         for i in 0..labels.len() {
-            self.hit(x + 4.0 + i as f32 * sw, y, sw, h, Hit::Seg(id, i as u8));
+            self.hit(x + 3.0 + i as f32 * sw, y, sw, h, Hit::Seg(id, i as u8));
         }
     }
 
-    /// kind: 0 = primary (gradient), 1 = secondary (glass), 2 = danger.
+    /// A row in a grouped card with a label on the left and a segmented control on the right.
+    fn seg_row(&mut self, x: f32, y: f32, w: f32, label: &str, id: u8, labels: &[&str], sel: usize, last: bool) {
+        self.r.text(label, &self.f.title, x + 16.0, y, w * 0.4, ROW, TEXT, 1.0);
+        let sw = (w * 0.5).min(90.0 * labels.len() as f32 + 6.0);
+        self.segmented(x + w - 16.0 - sw, y + 10.0, sw, ROW - 20.0, id, labels, sel);
+        if !last {
+            self.sep(x, y + ROW - 0.5, w);
+        }
+    }
+
+    /// kind: 0 = primary (accent), 1 = secondary, 2 = destructive. Returns the width.
     fn button(&mut self, x: f32, y: f32, label: &str, id: Hit, kind: u8) -> f32 {
+        let lk = self.look;
         let r = &self.r;
         let tw = r.text_width(label, &self.f.title);
-        let (w, h) = (tw + 36.0, 40.0);
+        let (w, h) = (tw + 32.0, 32.0);
         let hv = self.hover_amt(id);
-        let lift = 2.0 * hv;
-        let y = y - lift;
-        match kind {
-            0 => {
-                r.glow(x + w / 2.0, y + h / 2.0 + 4.0, w * 0.75, h * 1.2, PINK, 0.30 + 0.35 * hv);
-                r.fill_rrect_grad(x, y, w, h, 20.0, &[(0.0, PINK, 1.0), (1.0, VIOLET, 1.0)], (x, 0.0), (x + w, 0.0));
-                r.fill_rrect_grad(x, y, w, h / 2.0, 20.0, &[(0.0, TEXT, 0.25 + 0.1 * hv), (1.0, TEXT, 0.0)], (0.0, y), (0.0, y + h / 2.0));
-            }
-            1 => {
-                r.fill_rrect(x, y, w, h, 20.0, CARD, 0.85);
-                r.stroke_rrect_grad(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 19.5, &[(0.0, PINK, 0.4 + 0.5 * hv), (1.0, CYAN, 0.4 + 0.5 * hv)], (x, 0.0), (x + w, 0.0), 1.2);
-            }
-            _ => {
-                r.fill_rrect(x, y, w, h, 20.0, RED, 0.10 + 0.12 * hv);
-                r.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 19.5, RED, 0.6, 1.2);
-            }
+        let pr = self.pressed_amt(id);
+        if kind == 0 {
+            r.fill_rrect(x, y, w, h, 6.0, lerp(ACCENT, WHITE, 0.10 * hv - 0.12 * pr), 1.0);
+        } else {
+            r.fill_rrect(x, y, w, h, 6.0, WHITE, lk.fill_a + 0.04 * hv - 0.03 * pr);
+            r.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 5.5, WHITE, lk.line_a, 1.0);
         }
-        if self.pressed == Some(id) {
-            r.fill_rrect(x, y, w, h, 20.0, [0.0; 3], 0.22);
-        }
-        let fg = if kind == 2 { [1.0, 0.75, 0.78] } else { TEXT };
-        r.text(label, &self.f.title, x + 18.0, y + 9.0, tw + 4.0, 24.0, fg, 1.0);
+        let fg = match kind {
+            0 => ON_ACCENT,
+            2 => RED,
+            _ => TEXT,
+        };
+        r.text(label, &self.f.title, x + 16.0, y, tw + 2.0, h, fg, 1.0);
         self.hit(x, y, w, h, id);
         w
+    }
+
+    /// The live contents of the text field being edited: text, selection (UTF-16 units).
+    fn edit_state(&self) -> (Vec<u16>, usize, usize) {
+        let mut buf = vec![0u16; 4096];
+        let n = unsafe { GetWindowTextW(self.edit, &mut buf) }.max(0) as usize;
+        buf.truncate(n);
+        let (mut s, mut e) = (0u32, 0u32);
+        unsafe {
+            SendMessageW(self.edit, EM_GETSEL, Some(WPARAM(&mut s as *mut u32 as usize)), Some(LPARAM(&mut e as *mut u32 as isize)));
+        }
+        (buf, (s as usize).min(n), (e as usize).min(n))
+    }
+
+    /// Text field. While it's being edited it shows the live text, selection and caret.
+    fn field(&mut self, x: f32, y: f32, w: f32, h: f32, id: Hit, placeholder: &str, value: &str, password: bool, icon: Option<char>) {
+        let lk = self.look;
+        let focused = self.edit_field == Some(id) && !self.edit.is_invalid();
+        let hv = if focused { 0.0 } else { self.hover_amt(id) };
+        {
+            let r = &self.r;
+            r.fill_rrect(x, y, w, h, 6.0, lk.field, lk.field_a);
+            r.fill_rrect(x, y, w, h, 6.0, WHITE, 0.03 * hv);
+            r.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 5.5, WHITE, lk.line_a + 0.05 * hv, 1.0);
+            if focused {
+                r.clip(x, y + h - 2.0, w, 2.0);
+                r.fill_rrect(x, y, w, h, 6.0, ACCENT, 1.0);
+                r.unclip();
+            }
+        }
+        let mut tx = x + 12.0;
+        if let Some(ic) = icon {
+            self.r.glyph(ic, x + 4.0, y + (h - 28.0) / 2.0, 28.0, 28.0, 13.0, SUB, 1.0);
+            tx = x + 32.0;
+        }
+        let right = if id == Hit::Search && !self.query.is_empty() { 30.0 } else { 12.0 };
+        let tw = (x + w - right - tx).max(10.0);
+        if focused {
+            let (buf, s, e) = self.edit_state();
+            let shown: Vec<u16> = if password { vec![0x2022; buf.len()] } else { buf };
+            let width = |k: usize| self.r.text_width(&String::from_utf16_lossy(&shown[..k]), &self.f.title);
+            let (ws, we) = (width(s), width(e));
+            let off = (we - (tw - 2.0)).max(0.0);
+            let r = &self.r;
+            r.clip(tx - 1.0, y, tw + 2.0, h);
+            if e > s {
+                r.fill_rrect(tx - off + ws, y + (h - 20.0) / 2.0, we - ws, 20.0, 2.0, ACCENT, 0.45);
+            }
+            if shown.is_empty() {
+                r.text(placeholder, &self.f.title, tx, y, tw, h, FAINT, 1.0);
+            } else {
+                r.text(&String::from_utf16_lossy(&shown), &self.f.title, tx - off, y, 4000.0, h, TEXT, 1.0);
+            }
+            let blink = (self.caret_t.elapsed().as_millis() / 530) % 2 == 0;
+            if blink && e == s {
+                r.fill_rrect(tx - off + we, y + (h - 18.0) / 2.0, 1.2, 18.0, 0.0, TEXT, 1.0);
+            }
+            r.unclip();
+        } else if value.is_empty() {
+            self.r.text(placeholder, &self.f.title, tx, y, tw, h, FAINT, 1.0);
+        } else {
+            self.r.text(value, &self.f.title, tx, y, tw, h, TEXT, 1.0);
+        }
+        self.hit(x, y, w, h, id);
     }
 
     fn tog_value(&self, t: Tog) -> bool {
@@ -878,138 +1036,173 @@ impl AppWin {
         crate::app().map(|a| &mut a.cfg)
     }
 
+    /// A small island drawn in the current shape and material, centred on (cx, top).
+    fn mini_island(&self, cx: f32, top: f32, w: f32, h: f32, c: &crate::config::Config, live: bool) {
+        let r = &self.r;
+        let (x, y) = (cx - w / 2.0, top);
+        let a = match c.material.as_str() {
+            "glass" => 0.62,
+            "liquid" => 0.35,
+            _ => 1.0,
+        };
+        if c.shape == Shape::Notch {
+            r.clip(x - 2.0, y, w + 4.0, h + 2.0);
+            r.fill_rrect(x, y - h / 2.0, w, h * 1.5, h / 2.0, BLACK, a);
+            r.unclip();
+        } else {
+            r.fill_rrect(x, y, w, h, h / 2.0, BLACK, a);
+        }
+        if c.material != "solid" {
+            r.stroke_rrect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, h / 2.0 - 0.5, WHITE, 0.35, 1.0);
+        }
+        if live {
+            // Skeleton of a now-playing layout.
+            let s = h * 0.62;
+            r.fill_rrect(x + (h - s) / 2.0 + 2.0, y + (h - s) / 2.0, s, s, s * 0.25, WHITE, 0.22);
+            let tx = x + h + 4.0;
+            r.fill_rrect(tx, y + h * 0.30, w * 0.34, h * 0.13, h * 0.06, WHITE, 0.75);
+            r.fill_rrect(tx, y + h * 0.56, w * 0.22, h * 0.11, h * 0.05, WHITE, 0.35);
+            for i in 0..3 {
+                let f = i as f32;
+                let bh = h * [0.30, 0.46, 0.22][i];
+                r.fill_rrect(x + w - h * 0.95 + f * h * 0.17, y + (h - bh) / 2.0, h * 0.09, bh, h * 0.045, WHITE, 0.8);
+            }
+        }
+    }
+
     // ---------- pages ----------
     fn page_home(&mut self, x: f32, y: f32, w: f32) -> f32 {
         let Some(c) = self.cfg().map(|c| c.clone()) else { return y };
-        let t = self.t();
-        let g = self.neon();
-        // Hero.
-        let hh = 230.0;
-        self.card_hv(x, y, w, hh, 0.35);
-        let r = &self.r;
-        r.glow(x + w * 0.78, y + hh * 0.5, w * 0.38, hh * 0.75, if c.enabled { CYAN } else { PINK }, 0.30 + 0.06 * (t * 1.6).sin());
-        let hour = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }.wHour;
-        let greet = match hour { 5..=11 => "Good morning", 12..=17 => "Good afternoon", _ => "Good evening" };
-        r.text(greet, &self.f.head, x + 30.0, y + 28.0, 400.0, 22.0, SUB, 1.0);
-        r.text_grad("Dynamic Island", &self.f.hero, x + 28.0, y + 50.0, w * 0.6, 60.0, &g, 330.0);
-        let status = if c.enabled { "Live at the top of your screen. Everything below is ready to go." } else { "It's off. Turn it on and it appears at the top of your screen." };
-        let sh = r.measure(status, &self.f.wrap, w * 0.5);
-        r.text(status, &self.f.wrap, x + 30.0, y + 116.0, w * 0.5, sh + 4.0, lerp(SUB, TEXT, 0.4), 1.0);
+        let mut y = self.title("Home", x, y);
+        // Status.
+        let hh = 112.0;
+        self.card(x, y, w, hh);
+        let (pw, ph) = (140.0, 38.0);
+        {
+            let r = &self.r;
+            r.fill_rrect(x + 16.0, y + 16.0, pw + 40.0, hh - 32.0, 6.0, WHITE, 0.035);
+        }
+        self.mini_island(x + 16.0 + (pw + 40.0) / 2.0, y + (hh - ph) / 2.0, pw, ph, &c, c.enabled);
+        let tx = x + pw + 80.0;
+        let status = if c.enabled {
+            let shape = if c.shape == Shape::Notch { "Notch" } else { "Pill" };
+            let mat = match c.material.as_str() { "glass" => "Glass", "liquid" => "Liquid glass", _ => "Solid" };
+            format!("Running  ·  {shape}  ·  {mat}")
+        } else {
+            "Off. Turn it on to show the island at the top of your screen.".to_string()
+        };
+        let ctl_w = if c.enabled { 56.0 } else { self.r.text_width("Turn on", &self.f.title) + 48.0 };
+        {
+            let r = &self.r;
+            r.text("Dynamic Island", &self.f.h2, tx, y + 28.0, w - (tx - x) - ctl_w - 8.0, 26.0, TEXT, 1.0);
+            r.text(&status, &self.f.sub, tx, y + 58.0, w - (tx - x) - ctl_w - 8.0, 20.0, SUB, 1.0);
+        }
         if c.enabled {
             let k = self.tog_spring(Tog::Enabled, true);
             let hv = self.hover_amt(Hit::Tog(Tog::Enabled));
-            self.switch(x + 30.0, y + 168.0, k, hv);
-            self.r.text("On", &self.f.title, x + 92.0, y + 171.0, 60.0, 24.0, TEXT, 1.0);
-            self.hit(x + 24.0, y + 160.0, 120.0, 46.0, Hit::Tog(Tog::Enabled));
+            self.switch(x + w - 56.0, y + (hh - 20.0) / 2.0, k, hv);
+            self.hit(x + w - 72.0, y + hh / 2.0 - 22.0, 72.0, 44.0, Hit::Tog(Tog::Enabled));
         } else {
             let _ = self.tog_spring(Tog::Enabled, false);
-            self.button(x + 30.0, y + 164.0, "Turn on Dynamic Island", Hit::TurnOn, 0);
+            self.button(x + w - ctl_w + 0.0, y + (hh - 32.0) / 2.0, "Turn on", Hit::TurnOn, 0);
         }
-        // Island preview, breathing.
-        let r = &self.r;
-        let (pw, ph) = (190.0, 50.0);
-        let (px, py) = (x + w * 0.78 - pw / 2.0, y + hh / 2.0 - ph / 2.0 + 3.0 * (t * 1.3).sin());
-        r.glow(px + pw / 2.0, py + ph + 10.0, pw * 0.7, 26.0, if c.enabled { CYAN } else { VIOLET }, 0.5);
-        r.fill_rrect(px, py, pw, ph, ph / 2.0, [0.0; 3], 1.0);
-        r.stroke_rrect_grad(px, py, pw, ph, ph / 2.0, &g, (px, 0.0), (px + pw, 0.0), 1.3);
-        if c.enabled {
-            r.fill_rrect_grad(px + 14.0, py + 11.0, 28.0, 28.0, 8.0, &[(0.0, PINK, 1.0), (1.0, VIOLET, 1.0)], (px, py), (px + 40.0, py + 40.0));
-            r.text("Now playing", &self.f.small, px + 52.0, py + 9.0, 100.0, 16.0, SUB, 1.0);
-            r.text("Dynamic Island", &self.f.sub, px + 52.0, py + 24.0, 96.0, 18.0, TEXT, 1.0);
-            for i in 0..4 {
-                let f = i as f32;
-                let bh = 6.0 + 14.0 * ((t * (3.0 + f * 0.7) + f * 1.3).sin() * 0.5 + 0.5);
-                r.fill_rrect(px + pw - 44.0 + f * 7.0, py + ph / 2.0 - bh / 2.0, 3.5, bh, 1.75, lerp(PINK, CYAN, f / 3.0), 1.0);
-            }
-        }
-        let mut y = y + hh + 34.0;
+        y += hh + 28.0;
 
-        // Features grid.
+        // Features.
         y = self.header("Features", x, y);
-        let cols = if w > 640.0 { 3 } else { 2 };
-        let gap = 16.0;
+        let cols = if w > 620.0 { 3 } else { 2 };
+        let gap = 12.0;
         let tw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-        let th = 132.0;
+        let th = 104.0;
         for (i, tile) in TILES.iter().enumerate() {
-            let (tx, ty0) = (x + (i % cols) as f32 * (tw + gap), y + (i / cols) as f32 * (th + gap));
+            let (tx, ty) = (x + (i % cols) as f32 * (tw + gap), y + (i / cols) as f32 * (th + gap));
             let hv = self.hover_amt(Hit::Tile(i as u8));
-            let ty = ty0 - 4.0 * hv;
             self.card_hv(tx, ty, tw, th, hv);
+            let lk = self.look;
             let r = &self.r;
-            r.glow(tx + 36.0, ty + 36.0, 34.0, 34.0, tile.color, 0.35 + 0.3 * hv);
-            r.fill_ellipse(tx + 36.0, ty + 36.0, 19.0, tile.color, 0.22);
-            r.glyph(tile.icon, tx + 22.0, ty + 22.0, 28.0, 28.0, 16.0, tile.color, 1.0);
-            r.text(tile.name, &self.f.title, tx + 18.0, ty + 64.0, tw - 36.0, 24.0, TEXT, 1.0);
-            let bh = r.measure(tile.blurb, &self.f.wrap, tw - 36.0).min(40.0);
-            r.text(tile.blurb, &self.f.wrap, tx + 18.0, ty + 90.0, tw - 36.0, bh + 2.0, SUB, 1.0);
+            r.fill_rrect(tx + 16.0, ty + 16.0, 32.0, 32.0, 6.0, WHITE, lk.fill_a);
+            r.glyph(tile.icon, tx + 18.0, ty + 18.0, 28.0, 28.0, 15.0, TEXT, 1.0);
+            r.text(tile.name, &self.f.strong, tx + 16.0, ty + 56.0, tw - 32.0, 20.0, TEXT, 1.0);
+            r.text(tile.blurb, &self.f.sub, tx + 16.0, ty + 76.0, tw - 32.0, 18.0, SUB, 1.0);
             if let Some(tg) = tile.tog {
                 let on = self.tog_value(tg);
-                let (label, col) = if on { ("ON", LIME) } else { ("OFF", [0.55, 0.5, 0.62]) };
                 let r = &self.r;
-                let lw = r.text_width(label, &self.f.small) + 18.0;
-                r.fill_rrect(tx + tw - lw - 14.0, ty + 16.0, lw, 22.0, 11.0, col, 0.14);
-                r.text(label, &self.f.small, tx + tw - lw - 5.0, ty + 19.0, lw, 16.0, col, 1.0);
+                let label = if on { "On" } else { "Off" };
+                let lw = r.text_width(label, &self.f.small);
+                r.text(label, &self.f.small, tx + tw - 16.0 - lw, ty + 16.0, lw + 2.0, 18.0, if on { TEXT } else { FAINT }, 1.0);
+                if on {
+                    r.fill_ellipse(tx + tw - 24.0 - lw, ty + 25.0, 3.0, ACCENT, 1.0);
+                }
+            } else {
+                self.r.glyph('\u{E76C}', tx + tw - 36.0, ty + 11.0, 28.0, 28.0, 10.0, lerp(FAINT, TEXT, hv), 1.0);
             }
-            self.hit(tx, ty0, tw, th, Hit::Tile(i as u8));
+            self.hit(tx, ty, tw, th, Hit::Tile(i as u8));
         }
-        y += ((TILES.len() + cols - 1) / cols) as f32 * (th + gap) + 18.0;
+        y += ((TILES.len() + cols - 1) / cols) as f32 * (th + gap) + 16.0;
 
         // Quick actions.
         y = self.header("Quick actions", x, y);
         let mut bx = x;
-        let acts = ["Test notification", "5-minute timer", "Ask the assistant", "Check usage"];
+        let acts = ["Send a test notification", "Start a 5-minute timer", "Ask the assistant", "Check usage"];
         for (i, l) in acts.iter().enumerate() {
-            let bw = self.r.text_width(l, &self.f.title) + 36.0;
+            let bw = self.r.text_width(l, &self.f.title) + 32.0;
             if bx + bw > x + w {
                 bx = x;
-                y += 52.0;
+                y += 42.0;
             }
-            bx += self.button(bx, y, l, Hit::Quick(i as u8), if i == 0 { 0 } else { 1 }) + 12.0;
+            bx += self.button(bx, y, l, Hit::Quick(i as u8), 1) + 8.0;
         }
-        y += 60.0;
+        y += 32.0 + 28.0;
 
         // Now playing.
         let media = crate::app().and_then(|a| a.media.as_ref().map(|m| (m.title.clone(), m.artist.clone(), m.playing)));
         if let Some((title, artist, playing)) = media {
             y = self.header("Now playing", x, y);
-            self.card(x, y, w, 76.0);
+            self.card(x, y, w, 64.0);
+            let lk = self.look;
             let r = &self.r;
-            r.fill_rrect_grad(x + 16.0, y + 14.0, 48.0, 48.0, 12.0, &[(0.0, PINK, 1.0), (1.0, CYAN, 1.0)], (x, y), (x + 64.0, y + 64.0));
-            r.glyph(if playing { '\u{E769}' } else { '\u{E768}' }, x + 26.0, y + 24.0, 28.0, 28.0, 15.0, TEXT, 1.0);
-            r.text(&title, &self.f.title, x + 80.0, y + 16.0, w - 100.0, 24.0, TEXT, 1.0);
-            r.text(&artist, &self.f.sub, x + 80.0, y + 42.0, w - 100.0, 20.0, SUB, 1.0);
-            y += 96.0;
+            r.fill_rrect(x + 12.0, y + 12.0, 40.0, 40.0, 6.0, WHITE, lk.fill_a);
+            r.glyph(if playing { '\u{E769}' } else { '\u{E768}' }, x + 18.0, y + 18.0, 28.0, 28.0, 14.0, TEXT, 1.0);
+            r.text(&title, &self.f.strong, x + 66.0, y + 12.0, w - 84.0, 20.0, TEXT, 1.0);
+            r.text(&artist, &self.f.sub, x + 66.0, y + 32.0, w - 84.0, 20.0, SUB, 1.0);
+            y += 64.0;
         }
         y
     }
 
     fn page_features(&mut self, x: f32, y: f32, w: f32) -> f32 {
         let mut y = self.title("Features", x, y);
-        y = self.footer("Pick what the island shows. Everything here updates the island instantly.", x, y - 16.0, w);
-        y += 8.0;
+        y = self.footer("Choose what the island shows. Changes apply immediately.", x, y - 22.0, w);
+        y += 6.0;
         let rows: [(&str, &str, Tog); 6] = [
-            ("Media controls", "Shows what's playing in Spotify, YouTube, browsers and more. Hover to expand, click to play, pause or skip.", Tog::FMedia),
-            ("Notifications", "Messages sent by apps and scripts (island.exe --notify \"Title\" \"Body\").", Tog::FNotify),
-            ("Volume indicator", "A smooth bar whenever the system volume changes.", Tog::FVolume),
-            ("Battery alerts", "Plugging in, unplugging, and a heads-up at 20%.", Tog::FBattery),
-            ("Assistant", "Ctrl+Alt+Space opens the ask box on the island.", Tog::FAssistant),
-            ("Timer", "Countdowns appear on the island with a draining ring.", Tog::FTimer),
+            ("Media controls", "Shows what's playing in Spotify, browsers and other media apps. Hover to expand; click to play, pause or skip.", Tog::FMedia),
+            ("Notifications", "Messages from apps and scripts, for example island.exe --notify \"Title\" \"Body\".", Tog::FNotify),
+            ("Volume", "Shows the level whenever the system volume changes.", Tog::FVolume),
+            ("Battery", "Plugged in, unplugged, and a warning at 20%.", Tog::FBattery),
+            ("Assistant", "Ctrl+Alt+Space opens a question box on the island.", Tog::FAssistant),
+            ("Timer", "Running timers show on the island with their remaining time.", Tog::FTimer),
         ];
-        for (name, about, tg) in rows {
-            let on = self.tog_value(tg);
-            let ah = self.r.measure(about, &self.f.wrap, w - 130.0);
-            let ch = ROW + ah + 8.0;
-            let hv = self.hover_amt(Hit::Tog(tg));
-            self.card_hv(x, y, w, ch, hv * 0.6);
-            let k = self.tog_spring(tg, on);
+        let dw = w - 104.0;
+        let heights: Vec<f32> = rows.iter().map(|(_, about, _)| 52.0 + self.r.measure(about, &self.f.wrap, dw)).collect();
+        let total: f32 = heights.iter().sum();
+        self.card(x, y, w, total);
+        let mut ry = y;
+        for (i, ((name, about, tg), rh)) in rows.iter().zip(heights).enumerate() {
+            let on = self.tog_value(*tg);
+            let hv = self.hover_amt(Hit::Tog(*tg));
+            let k = self.tog_spring(*tg, on);
+            self.row_hover(x, ry, w, rh, hv);
             let r = &self.r;
-            r.text(name, &self.f.h2, x + 22.0, y + 14.0, w - 130.0, 30.0, TEXT, 1.0);
-            r.text(about, &self.f.wrap, x + 22.0, y + 46.0, w - 130.0, ah + 4.0, SUB, 1.0);
-            self.switch(x + w - 76.0, y + (ch - 30.0) / 2.0, k, hv);
-            self.hit(x, y, w, ch, Hit::Tog(tg));
-            y += ch + 14.0;
+            r.text(name, &self.f.strong, x + 16.0, ry + 14.0, dw, 20.0, TEXT, 1.0);
+            r.text(about, &self.f.wrap, x + 16.0, ry + 36.0, dw, rh - 36.0, SUB, 1.0);
+            self.switch(x + w - 56.0, ry + (rh - 20.0) / 2.0, k, hv);
+            if i + 1 < rows.len() {
+                self.sep(x, ry + rh - 0.5, w);
+            }
+            self.hit(x, ry, w, rh, Hit::Tog(*tg));
+            ry += rh;
         }
-        y
+        ry
     }
 
     fn page_timer(&mut self, x: f32, y: f32, w: f32) -> f32 {
@@ -1018,9 +1211,9 @@ impl AppWin {
             .and_then(|a| a.timer.as_ref().map(|t| (a.timer_left().unwrap_or(0.0), t.total, t.label.clone())))
             .unwrap_or((0.0, 0.0, String::new()));
         let running = total > 0.0;
-        let hh = 190.0;
-        self.card_hv(x, y, w, hh, 0.3);
-        let g = self.neon();
+        let hh = 176.0;
+        self.card(x, y, w, hh);
+        let lk = self.look;
         let r = &self.r;
         let secs = left.ceil() as u32;
         let big = if running {
@@ -1028,211 +1221,218 @@ impl AppWin {
         } else {
             "0:00".to_string()
         };
-        r.glow(x + w / 2.0, y + 86.0, w * 0.35, 70.0, if running { PINK } else { VIOLET }, 0.35);
         let bw = r.text_width(&big, &self.f.num);
-        r.text_grad(&big, &self.f.num, x + (w - bw) / 2.0, y + 22.0, bw + 6.0, 100.0, &g, bw);
-        let sub = if running { if label.is_empty() { "Timer".to_string() } else { label } } else { "Pick a length below. It shows on the island with a ring.".to_string() };
+        r.text(&big, &self.f.num, x + (w - bw) / 2.0, y + 18.0, bw + 4.0, 80.0, if running { TEXT } else { FAINT }, 1.0);
+        let sub = if running { if label.is_empty() { "Timer".to_string() } else { label } } else { "No timer running. Choose a length below.".to_string() };
         let sw = r.text_width(&sub, &self.f.sub);
-        r.text(&sub, &self.f.sub, x + (w - sw) / 2.0, y + 124.0, sw + 4.0, 20.0, SUB, 1.0);
+        r.text(&sub, &self.f.sub, x + (w - sw) / 2.0, y + 100.0, sw + 4.0, 20.0, SUB, 1.0);
+        let frac = if running { (left / total.max(1.0)).clamp(0.0, 1.0) } else { 0.0 };
+        r.fill_rrect(x + 40.0, y + 140.0, w - 80.0, 4.0, 2.0, WHITE, lk.fill_a + 0.02);
         if running {
-            let frac = (left / total.max(1.0)).clamp(0.0, 1.0);
-            r.fill_rrect(x + 40.0, y + 158.0, w - 80.0, 6.0, 3.0, FIELD, 1.0);
-            r.fill_rrect_grad(x + 40.0, y + 158.0, ((w - 80.0) * frac).max(6.0), 6.0, 3.0, &g, (x + 40.0, 0.0), (x + w - 40.0, 0.0));
+            r.fill_rrect(x + 40.0, y + 140.0, ((w - 80.0) * frac).max(4.0), 4.0, 2.0, ACCENT, 1.0);
         }
-        y += hh + 20.0;
+        y += hh + 16.0;
         if running {
             self.button(x, y, "Cancel timer", Hit::TimerCancel, 2);
-            y += 60.0;
+            y += 32.0 + 24.0;
+        } else {
+            y += 8.0;
         }
-        y = self.header("Start", x, y);
+        y = self.header("Presets", x, y);
         let cols = 4;
         let gap = 12.0;
         let cw = (w - gap * 3.0) / cols as f32;
+        let ch = 56.0;
         for (i, m) in TIMER_PRESETS.iter().enumerate() {
-            let (cx, cy0) = (x + (i % cols) as f32 * (cw + gap), y + (i / cols) as f32 * (64.0 + gap));
+            let (cx, cy) = (x + (i % cols) as f32 * (cw + gap), y + (i / cols) as f32 * (ch + gap));
             let hv = self.hover_amt(Hit::TimerPreset(i as u8));
-            let cy = cy0 - 3.0 * hv;
-            self.card_hv(cx, cy, cw, 64.0, hv);
+            self.card_hv(cx, cy, cw, ch, hv);
             let r = &self.r;
             let n = format!("{m}");
             let nw = r.text_width(&n, &self.f.h2);
-            let unit = if *m == 25 { "min · focus" } else { "min" };
-            let uw = r.text_width(unit, &self.f.small);
-            let tot = nw + 6.0 + uw;
-            r.text(&n, &self.f.h2, cx + (cw - tot) / 2.0, cy + 16.0, nw + 4.0, 30.0, TEXT, 1.0);
-            r.text(unit, &self.f.small, cx + (cw - tot) / 2.0 + nw + 6.0, cy + 26.0, uw + 4.0, 18.0, SUB, 1.0);
-            self.hit(cx, cy0, cw, 64.0, Hit::TimerPreset(i as u8));
+            let unit = if *m == 25 { "min focus" } else { "min" };
+            let uw = r.text_width(unit, &self.f.sub);
+            let tot = nw + 5.0 + uw;
+            let lx = cx + (cw - tot) / 2.0;
+            r.text(&n, &self.f.h2, lx, cy, nw + 4.0, ch, TEXT, 1.0);
+            r.text(unit, &self.f.sub, lx + nw + 5.0, cy + 2.0, uw + 4.0, ch, SUB, 1.0);
+            self.hit(cx, cy, cw, ch, Hit::TimerPreset(i as u8));
         }
-        y += 2.0 * (64.0 + gap) + 10.0;
+        y += 2.0 * (ch + gap) + 16.0;
         y = self.header("Custom", x, y);
-        let r = &self.r;
-        r.fill_rrect(x, y, w, 46.0, 23.0, FIELD, 0.85);
-        let hv = self.hover_amt(Hit::TimerField);
-        r.stroke_rrect_grad(x, y, w, 46.0, 23.0, &[(0.0, PINK, 0.3 + 0.5 * hv), (1.0, CYAN, 0.3 + 0.5 * hv)], (x, 0.0), (x + w, 0.0), 1.0);
-        if self.edit_field != Some(Hit::TimerField) {
-            let m = self.cfg().map_or(25, |c| c.timer_minutes);
-            r.text(&format!("Type minutes and press Enter (last: {m})"), &self.f.title, x + 20.0, y + 11.0, w - 40.0, 24.0, SUB, 1.0);
-        }
-        self.hit(x, y, w, 46.0, Hit::TimerField);
-        y + 60.0
+        let m = self.cfg().map_or(25, |c| c.timer_minutes);
+        self.field(x, y, w, 36.0, Hit::TimerField, &format!("Minutes, then Enter (last used: {m})"), "", false, Some('\u{E916}'));
+        y + 36.0
     }
 
     fn page_keys(&mut self, x: f32, y: f32, w: f32) -> f32 {
-        let mut y = self.title("Shortcuts", x, y);
-        let rows: [(&[&str], &str); 8] = [
+        let y = self.title("Shortcuts", x, y);
+        let rows: [(&[&str], &str); 9] = [
             (&["Ctrl", "Alt", "Space"], "Ask the assistant"),
+            (&["Ctrl", "F"], "Search settings in this window"),
             (&["Hover"], "Expand the island"),
             (&["Click"], "Play, pause or skip (expanded media)"),
-            (&["Right-click"], "Quick settings menu on the island"),
-            (&["Enter"], "Send your question"),
-            (&["Esc"], "Close the ask box or this window"),
-            (&["island.exe", "--notify"], "Show a notification from any script"),
+            (&["Right-click"], "Island quick settings"),
+            (&["Enter"], "Send a question"),
+            (&["Esc"], "Close the question box or this window"),
+            (&["island.exe", "--notify"], "Show a notification from a script"),
             (&["island.exe", "--background"], "Start without opening this window"),
         ];
         self.card(x, y, w, rows.len() as f32 * ROW);
+        let lk = self.look;
         for (i, (keys, what)) in rows.iter().enumerate() {
             let ry = y + i as f32 * ROW;
             let r = &self.r;
-            let mut kx = x + 20.0;
+            let mut kx = x + 16.0;
             for k in keys.iter() {
-                let kw = r.text_width(k, &self.f.sub) + 20.0;
-                r.fill_rrect(kx, ry + 13.0, kw, 28.0, 8.0, FIELD, 1.0);
-                r.fill_rrect(kx, ry + 13.0, kw, 25.0, 8.0, [0.2, 0.16, 0.3], 1.0);
-                r.stroke_rrect_grad(kx, ry + 13.0, kw, 28.0, 8.0, &[(0.0, PINK, 0.5), (1.0, CYAN, 0.5)], (kx, 0.0), (kx + kw, 0.0), 1.0);
-                r.text(k, &self.f.sub, kx + 10.0, ry + 16.0, kw, 20.0, TEXT, 1.0);
-                kx += kw + 8.0;
+                let kw = r.text_width(k, &self.f.small) + 16.0;
+                r.fill_rrect(kx, ry + 14.0, kw, 24.0, 4.0, WHITE, lk.fill_a);
+                r.stroke_rrect(kx + 0.5, ry + 14.5, kw - 1.0, 23.0, 3.5, WHITE, lk.line_a + 0.04, 1.0);
+                r.text(k, &self.f.small, kx + 8.0, ry + 14.0, kw, 24.0, TEXT, 1.0);
+                kx += kw + 6.0;
             }
-            r.text(what, &self.f.title, x + w * 0.45, ry + 15.0, w * 0.55 - 20.0, 24.0, lerp(SUB, TEXT, 0.5), 1.0);
+            r.text(what, &self.f.title, x + w * 0.45, ry, w * 0.55 - 16.0, ROW, SUB, 1.0);
             if i + 1 < rows.len() {
-                self.sep(x, ry + ROW - 0.6, w);
+                self.sep(x, ry + ROW - 0.5, w);
             }
         }
-        y += rows.len() as f32 * ROW;
-        self.footer("Everything is also in the tray icon's menu and the island's right-click menu.", x, y, w)
+        let y = y + rows.len() as f32 * ROW;
+        self.footer("These are also in the tray icon's menu and the island's right-click menu.", x, y, w)
     }
 
     fn page_results(&mut self, x: f32, y: f32, w: f32) -> f32 {
         let q = self.query.trim().to_string();
         let list: Vec<&'static Entry> = CATALOG.iter().filter(|e| matches(e, &q)).collect();
-        let mut y = self.title(&format!("“{q}”"), x, y);
-        y = self.footer(&format!("{} result{}", list.len(), if list.len() == 1 { "" } else { "s" }), x, y - 18.0, w);
+        let mut y = self.title("Search", x, y);
+        let n = list.len();
+        y = self.footer(&format!("{n} result{} for “{q}”", if n == 1 { "" } else { "s" }), x, y - 22.0, w);
         y += 6.0;
         if list.is_empty() {
-            self.card(x, y, w, 90.0);
-            self.r.text("Nothing matches. Try “glass”, “timer”, “key” or “music”.", &self.f.title, x + 24.0, y + 32.0, w - 48.0, 24.0, SUB, 1.0);
-            return y + 100.0;
+            self.card(x, y, w, 64.0);
+            self.r.text("No matching settings. Try “glass”, “timer”, “key” or “music”.", &self.f.title, x + 16.0, y, w - 32.0, 64.0, SUB, 1.0);
+            return y + 64.0;
         }
+        let rh = 56.0;
+        self.card(x, y, w, rh * n as f32);
         for (i, e) in list.iter().enumerate() {
+            let ry = y + i as f32 * rh;
             let hv = self.hover_amt(Hit::Result(i as u16));
-            self.card_hv(x, y, w, 64.0, hv);
+            self.row_hover(x, ry, w, rh, hv);
             let icon = PAGES.get(e.page).map_or('\u{E713}', |p| p.1);
             let r = &self.r;
-            r.glow(x + 34.0, y + 32.0, 26.0, 26.0, VIOLET, 0.3 + 0.3 * hv);
-            r.glyph(icon, x + 20.0, y + 18.0, 28.0, 28.0, 15.0, lerp(SUB, TEXT, 0.6 + 0.4 * hv), 1.0);
-            r.text(e.title, &self.f.title, x + 62.0 + 3.0 * hv, y + 10.0, w - 150.0, 24.0, TEXT, 1.0);
-            r.text(e.sub, &self.f.small, x + 62.0 + 3.0 * hv, y + 36.0, w - 150.0, 18.0, SUB, 1.0);
+            r.glyph(icon, x + 12.0, ry + (rh - 28.0) / 2.0, 28.0, 28.0, 14.0, SUB, 1.0);
+            r.text(e.title, &self.f.title, x + 52.0, ry + 9.0, w - 140.0, 20.0, TEXT, 1.0);
+            r.text(e.sub, &self.f.small, x + 52.0, ry + 29.0, w - 140.0, 18.0, SUB, 1.0);
             if let Some(tg) = e.tog {
                 let on = self.tog_value(tg);
                 let k = self.tog_spring(tg, on);
-                self.switch(x + w - 76.0, y + 17.0, k, hv);
+                self.switch(x + w - 56.0, ry + (rh - 20.0) / 2.0, k, hv);
             } else {
-                self.r.glyph('\u{E76C}', x + w - 44.0, y + 18.0, 28.0, 28.0, 12.0, lerp(SUB, TEXT, hv), 1.0);
+                self.r.glyph('\u{E76C}', x + w - 40.0, ry + (rh - 28.0) / 2.0, 28.0, 28.0, 10.0, lerp(FAINT, TEXT, hv), 1.0);
             }
-            self.hit(x, y, w, 64.0, Hit::Result(i as u16));
-            y += 74.0;
+            if i + 1 < n {
+                self.sep(x, ry + rh - 0.5, w);
+            }
+            self.hit(x, ry, w, rh, Hit::Result(i as u16));
         }
-        y
+        y + rh * n as f32
     }
 
     fn page_island(&mut self, x: f32, y: f32, w: f32) -> f32 {
         let Some(c) = self.cfg().map(|c| c.clone()) else { return y };
         let mut y = self.title("Island", x, y);
-        // Live preview of the current look.
-        self.card(x, y, w, 120.0);
-        let s = c.scale;
-        let (pw, ph) = (124.0 * s, 32.0 * s);
-        let px = x + (w - pw) / 2.0;
-        let py = y + (120.0 - ph) / 2.0;
-        let r = &self.r;
-        r.fill_rrect(x + 1.0, y + 1.0, w - 2.0, 118.0, 11.0, [0.16, 0.20, 0.32], 0.45);
-        if c.shape == Shape::Notch {
-            r.fill_rrect(px, y, pw, ph + (py - y) * 0.3, ph / 2.0, [0.0; 3], 1.0);
-        } else {
-            let a = if c.material == "solid" { 1.0 } else { 0.55 };
-            r.fill_rrect(px, py, pw, ph, ph / 2.0, [0.0; 3], a);
-            if c.material != "solid" {
-                r.stroke_rrect(px, py, pw, ph, ph / 2.0, TEXT, 0.5, 1.0);
-            }
+        // Preview: the top of a screen with the island in the current shape, material and size.
+        let ph = 120.0;
+        self.card(x, y, w, ph);
+        {
+            let r = &self.r;
+            let (sx, sy, sw, sh) = (x + 12.0, y + 12.0, w - 24.0, ph - 24.0);
+            r.fill_rrect_grad(sx, sy, sw, sh, 6.0, &[(0.0, [0.30, 0.36, 0.48], 1.0), (1.0, [0.16, 0.18, 0.24], 1.0)], (sx, sy), (sx + sw, sy + sh));
         }
-        y += 136.0;
+        let s = c.scale;
+        let (iw, ih) = (150.0 * s, 38.0 * s);
+        let top = if c.shape == Shape::Notch { y + 12.0 } else { y + 22.0 };
+        self.r.clip(x + 12.0, y + 12.0, w - 24.0, ph - 24.0);
+        self.mini_island(x + w / 2.0, top, iw, ih, &c, true);
+        self.r.unclip();
+        y += ph + 28.0;
 
-        y = self.header("Shape", x, y);
-        self.segmented(x, y, w, 0, &["Pill", "Notch"], (c.shape == Shape::Notch) as usize);
-        y += 52.0;
-        y = self.header("Material", x, y);
+        y = self.header("Appearance", x, y);
         let mat = match c.material.as_str() { "glass" => 1, "liquid" => 2, _ => 0 };
-        self.segmented(x, y, w, 1, &["Solid", "Glass", "Liquid glass"], mat);
-        y += 38.0;
-        y = self.footer("Liquid glass refracts what's behind the island in real time: a clear centre, bent edges and a little colour fringing, like real glass.", x, y, w);
-        y += 8.0;
-        y = self.header("Size", x, y);
         let size = crate::app::SIZES.iter().position(|(v, _)| (v - c.scale).abs() < 0.01).unwrap_or(1);
         let names: Vec<&str> = crate::app::SIZES.iter().map(|(_, n)| *n).collect();
-        self.segmented(x, y, w, 2, &names, size);
-        y += 52.0;
+        self.card(x, y, w, ROW * 3.0);
+        self.seg_row(x, y, w, "Shape", 0, &["Pill", "Notch"], (c.shape == Shape::Notch) as usize, false);
+        self.seg_row(x, y + ROW, w, "Material", 1, &["Solid", "Glass", "Liquid"], mat, false);
+        self.seg_row(x, y + ROW * 2.0, w, "Size", 2, &names, size, true);
+        y += ROW * 3.0;
+        y = self.footer("Liquid glass refracts what's behind the island in real time, with a clear centre and bent edges.", x, y, w);
+        y += 10.0;
 
         y = self.header("Behaviour", x, y);
         self.card(x, y, w, ROW * 3.0);
-        self.toggle_row(x, y, w, "Hide until something plays or happens", Tog::Idle, !c.idle_visible, false);
-        self.toggle_row(x, y + ROW, w, "Hide in fullscreen games", Tog::Games, c.hide_in_games, false);
+        self.toggle_row(x, y, w, "Hide when idle", Tog::Idle, !c.idle_visible, false);
+        self.toggle_row(x, y + ROW, w, "Hide in full-screen games", Tog::Games, c.hide_in_games, false);
         self.toggle_row(x, y + ROW * 2.0, w, "Reduce motion", Tog::Reduce, c.reduce_motion, true);
         y += ROW * 3.0;
-        self.footer("Click the island to expand it, click the controls to play, pause or skip. Right-click it for quick settings.", x, y, w)
+        self.footer("Click the island to expand it. Right-click it for quick settings.", x, y, w)
     }
 
     fn page_look(&mut self, x: f32, y: f32, w: f32) -> f32 {
         let Some(c) = self.cfg().map(|c| c.clone()) else { return y };
         let mut y = self.title("Appearance", x, y);
-        y = self.header("Colour theme", x, y);
+        y = self.header("Window", x, y);
+        self.card(x, y, w, ROW * 2.0);
+        self.seg_row(x, y, w, "Style", 3, &["Frosted", "OLED"], (c.menu_style == "oled") as usize, false);
+        self.seg_row(x, y + ROW, w, "Font", 4, &["Segoe UI", "Times New Roman"], (c.menu_font == "serif") as usize, true);
+        y += ROW * 2.0;
+        let note = if !self.oled && !self.frosted_live && !self.offscreen {
+            "Frosted needs Windows 11 version 22H2 or later; this PC shows a solid dark background instead."
+        } else {
+            "Frosted lets the desktop show through a blurred, tinted window. OLED is pure black."
+        };
+        y = self.footer(note, x, y, w);
+        y += 10.0;
+
+        y = self.header("Island theme", x, y);
         let n = THEMES.len();
         let cols = 4usize;
         let gap = 12.0;
         let tw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-        let th = 78.0;
+        let th = 76.0;
         for (i, t) in THEMES.iter().enumerate() {
             let (cx, cy) = (x + (i % cols) as f32 * (tw + gap), y + (i / cols) as f32 * (th + gap));
             let sel = c.theme == t.name;
             let hv = self.hover_amt(Hit::Theme(i as u8));
+            self.card_hv(cx, cy, tw, th, hv);
             let r = &self.r;
-            r.fill_rrect(cx, cy, tw, th, 12.0, CARD, 1.0);
-            r.fill_rrect(cx, cy, tw, th, 12.0, TEXT, 0.04 * hv);
-            // Mini island in the theme's colours.
             r.fill_rrect(cx + tw / 2.0 - 34.0, cy + 14.0, 68.0, 22.0, 11.0, t.bg_bot, 1.0);
+            r.stroke_rrect(cx + tw / 2.0 - 33.5, cy + 14.5, 67.0, 21.0, 10.5, WHITE, 0.12, 1.0);
             r.fill_ellipse(cx + tw / 2.0 - 22.0, cy + 25.0, 5.0, t.accent, 1.0);
             r.fill_rrect(cx + tw / 2.0 - 12.0, cy + 22.0, 34.0, 6.0, 3.0, t.accent2, 0.8);
             let mut name = t.name.to_string();
             name[..1].make_ascii_uppercase();
             let nw = r.text_width(&name, &self.f.sub);
-            r.text(&name, &self.f.sub, cx + (tw - nw) / 2.0, cy + 48.0, nw + 2.0, 18.0, if sel { TEXT } else { SUB }, 1.0);
+            r.text(&name, &self.f.sub, cx + (tw - nw) / 2.0, cy + 44.0, nw + 2.0, 22.0, if sel { TEXT } else { SUB }, 1.0);
             if sel {
-                r.stroke_rrect(cx + 1.0, cy + 1.0, tw - 2.0, th - 2.0, 11.0, BLUE, 1.0, 2.0);
+                r.stroke_rrect(cx + 1.0, cy + 1.0, tw - 2.0, th - 2.0, 7.0, ACCENT, 1.0, 2.0);
             }
             self.hit(cx, cy, tw, th, Hit::Theme(i as u8));
         }
-        y += ((n + cols - 1) / cols) as f32 * (th + gap) + 10.0;
-        y = self.header("Display", x, y);
+        y += ((n + cols - 1) / cols) as f32 * (th + gap) + 16.0;
+        y = self.header("Island display", x, y);
         self.card(x, y, w, ROW * 2.0);
-        self.toggle_row(x, y, w, "Tint with album art / video thumbnail", Tog::Tint, c.dynamic_accent, false);
-        self.toggle_row(x, y + ROW, w, "OLED mode (true black, burn-in shift)", Tog::Oled, c.oled, true);
+        self.toggle_row(x, y, w, "Tint from album art and video thumbnails", Tog::Tint, c.dynamic_accent, false);
+        self.toggle_row(x, y + ROW, w, "OLED island (true black, burn-in shift)", Tog::Oled, c.oled, true);
         y += ROW * 2.0;
-        self.footer("Custom colours: set custom_bg and custom_accent in the settings file (About → Open settings file).", x, y, w)
+        self.footer("Custom colours: set custom_bg and custom_accent in the settings file (About › Open settings file).", x, y, w)
     }
 
     fn page_ai(&mut self, x: f32, y: f32, w: f32) -> f32 {
         let Some(c) = self.cfg().map(|c| c.clone()) else { return y };
-        let mut y = self.title("AI assistant", x, y);
-        y = self.footer("Ask from the island with Ctrl+Alt+Space or say “Hey Claude”. Pick a provider and add its key. Keys are encrypted with your Windows account (DPAPI) and never leave this PC except to that provider.", x, y - 10.0, w);
-        y += 6.0;
+        let mut y = self.title("Assistant", x, y);
+        y = self.footer("Ask from the island with Ctrl+Alt+Space or by saying “Hey Claude”. Keys are encrypted with your Windows account (DPAPI) and are only sent to the provider they belong to.", x, y - 22.0, w);
+        y += 10.0;
         y = self.header("Provider", x, y);
         let n = ai::PROVIDERS.len();
         self.card(x, y, w, ROW * n as f32);
@@ -1241,126 +1441,105 @@ impl AppWin {
             let hv = self.hover_amt(Hit::Provider(i as u8));
             let active = c.provider == p.id;
             let has = c.keys.contains_key(p.id) || std::env::var(p.env).map_or(false, |v| !v.trim().is_empty());
+            self.row_hover(x, ry, w, ROW, hv);
             let r = &self.r;
-            if hv > 0.0 {
-                r.fill_rrect(x, ry, w, ROW, if i == 0 { 12.0 } else { 0.0 }, TEXT, 0.035 * hv);
-            }
-            r.text(p.name, &self.f.title, x + 16.0, ry + 13.0, w * 0.5, 22.0, TEXT, 1.0);
+            r.text(p.name, &self.f.title, x + 16.0, ry, w * 0.5, ROW, TEXT, 1.0);
             let st = if has { "Key saved" } else { "No key" };
             let sw = r.text_width(st, &self.f.sub);
-            r.text(st, &self.f.sub, x + w - 46.0 - sw, ry + 15.0, sw + 2.0, 18.0, if has { SUB } else { [0.4; 3] }, 1.0);
+            r.text(st, &self.f.sub, x + w - 48.0 - sw, ry, sw + 2.0, ROW, if has { SUB } else { FAINT }, 1.0);
             if active {
-                r.glyph('\u{E73E}', x + w - 40.0, ry + 9.0, 28.0, 28.0, 14.0, BLUE, 1.0);
+                r.glyph('\u{E73E}', x + w - 42.0, ry + (ROW - 28.0) / 2.0, 28.0, 28.0, 13.0, ACCENT, 1.0);
             }
             if i + 1 < n {
-                self.sep(x, ry + ROW - 0.6, w);
+                self.sep(x, ry + ROW - 0.5, w);
             }
             self.hit(x, ry, w, ROW, Hit::Provider(i as u8));
         }
-        y += ROW * n as f32 + 24.0;
+        y += ROW * n as f32 + 28.0;
 
         let Some(p) = ai::provider(&c.provider) else { return y };
-        y = self.header(&format!("{} key", p.name), x, y);
+        y = self.header(&format!("{} API key", p.name), x, y);
         let key = c.key_for(p.id);
-        // Key field (masked). Click to type a new one.
-        let fh = 40.0;
-        let r = &self.r;
-        r.fill_rrect(x, y, w, fh, 10.0, CARD, 1.0);
-        let editing_key = self.edit_field == Some(Hit::KeyField);
-        if !editing_key {
-            let (t, col) = match &key {
-                Some(k) => (crate::secret::mask(k), TEXT),
-                None => (format!("Paste your API key (from {})", p.key_url), [0.4; 3]),
-            };
-            r.text(&t, &self.f.title, x + 16.0, y + 10.0, w - 32.0, 22.0, col, 1.0);
-        }
-        self.hit(x, y, w, fh, Hit::KeyField);
-        y += fh + 10.0;
+        let shown = key.as_deref().map(crate::secret::mask).unwrap_or_default();
+        self.field(x, y, w, 36.0, Hit::KeyField, &format!("Paste a key from {}", p.key_url), &shown, true, None);
+        y += 36.0 + 12.0;
         let mut bx = x;
-        bx += self.button(bx, y, if self.testing { "Testing…" } else { "Test key" }, Hit::TestKey, 1) + 10.0;
+        bx += self.button(bx, y, if self.testing { "Testing…" } else { "Test key" }, Hit::TestKey, 1) + 8.0;
         if c.keys.contains_key(p.id) {
             self.button(bx, y, "Remove key", Hit::RemoveKey, 2);
         }
-        y += 44.0;
+        y += 32.0 + 12.0;
         if let Some((m, err)) = &self.status {
             let r = &self.r;
-            r.glyph(if *err { '\u{E783}' } else { '\u{E73E}' }, x + 4.0, y, 22.0, 22.0, 13.0, if *err { RED } else { GREEN }, 1.0);
-            let hgt = r.measure(m, &self.f.wrap, w - 40.0);
-            r.text(m, &self.f.wrap, x + 30.0, y + 3.0, w - 40.0, hgt + 4.0, SUB, 1.0);
-            y += hgt + 12.0;
+            r.glyph(if *err { '\u{E783}' } else { '\u{E73E}' }, x - 4.0, y - 4.0, 28.0, 28.0, 13.0, if *err { RED } else { GREEN }, 1.0);
+            let hgt = r.measure(m, &self.f.wrap, w - 30.0);
+            r.text(m, &self.f.wrap, x + 24.0, y + 1.0, w - 30.0, hgt + 4.0, SUB, 1.0);
+            y += hgt + 14.0;
         }
-        y += 8.0;
+        y += 12.0;
 
         y = self.header("Model", x, y);
         let model = c.model_for(p.id);
-        let r = &self.r;
-        r.fill_rrect(x, y, w, fh, 10.0, CARD, 1.0);
-        if self.edit_field != Some(Hit::ModelField) {
-            let (t, col) = if model.is_empty() { ("Type a model id, or Test key to list them".to_string(), [0.4; 3]) } else { (model.clone(), TEXT) };
-            r.text(&t, &self.f.title, x + 16.0, y + 10.0, w - 32.0, 22.0, col, 1.0);
-        }
-        self.hit(x, y, w, fh, Hit::ModelField);
-        y += fh + 10.0;
+        self.field(x, y, w, 36.0, Hit::ModelField, "Type a model ID, or use Test key to list them", &model, false, None);
+        y += 36.0 + 12.0;
         if !self.models.is_empty() {
-            // Chips, filtered to likely chat models first, wrapping.
             let mut cx = x;
-            let mut shown = 0;
-            let list: Vec<String> = self.models.clone();
+            let list: Vec<String> = self.models.iter().take(24).cloned().collect();
             for (i, m) in list.iter().enumerate() {
-                if shown >= 24 {
-                    break;
-                }
+                let lk = self.look;
                 let r = &self.r;
-                let tw = r.text_width(m, &self.f.sub) + 22.0;
+                let tw = r.text_width(m, &self.f.sub) + 24.0;
                 if cx + tw > x + w {
                     cx = x;
-                    y += 34.0;
+                    y += 36.0;
                 }
                 let sel = *m == model;
                 let hv = self.hover_amt(Hit::Model(i as u16));
-                r.fill_rrect(cx, y, tw, 28.0, 14.0, if sel { BLUE } else { FIELD }, 1.0);
-                if hv > 0.0 {
-                    r.fill_rrect(cx, y, tw, 28.0, 14.0, TEXT, 0.08 * hv);
+                if sel {
+                    r.fill_rrect(cx, y, tw, 28.0, 6.0, ACCENT, 0.18);
+                    r.stroke_rrect(cx + 0.5, y + 0.5, tw - 1.0, 27.0, 5.5, ACCENT, 0.9, 1.0);
+                } else {
+                    r.fill_rrect(cx, y, tw, 28.0, 6.0, WHITE, lk.fill_a + 0.04 * hv);
+                    r.stroke_rrect(cx + 0.5, y + 0.5, tw - 1.0, 27.0, 5.5, WHITE, lk.line_a, 1.0);
                 }
-                r.text(m, &self.f.sub, cx + 11.0, y + 5.5, tw, 18.0, TEXT, 1.0);
+                r.text(m, &self.f.sub, cx + 12.0, y, tw, 28.0, TEXT, 1.0);
                 self.hit(cx, y, tw, 28.0, Hit::Model(i as u16));
                 cx += tw + 8.0;
-                shown += 1;
             }
-            y += 44.0;
+            y += 28.0 + 20.0;
+        } else {
+            y += 8.0;
         }
-        y += 6.0;
         y = self.header("Voice", x, y);
         self.card(x, y, w, ROW * 2.0);
         self.toggle_row(x, y, w, "Listen for “Hey Claude”", Tog::Voice, c.voice, false);
-        self.toggle_row(x, y + ROW, w, "Speak replies aloud", Tog::Speak, c.speak, true);
+        self.toggle_row(x, y + ROW, w, "Read replies aloud", Tog::Speak, c.speak, true);
         y += ROW * 2.0;
-        self.footer("Voice uses Windows speech recognition on this PC; nothing is recorded or uploaded until you finish a question.", x, y, w)
+        self.footer("Speech recognition runs on this PC. Nothing is sent anywhere until you finish a question.", x, y, w)
     }
 
     fn page_usage(&mut self, x: f32, y: f32, w: f32) -> f32 {
         let Some(c) = self.cfg().map(|c| c.clone()) else { return y };
         let mut y = self.title("Usage", x, y);
         self.card(x, y, w, ROW);
-        self.toggle_row(x, y, w, "Show Claude Code & Codex plan usage", Tog::Usage, c.usage, true);
+        self.toggle_row(x, y, w, "Show Claude Code and Codex plan usage", Tog::Usage, c.usage, true);
         y += ROW;
-        y = self.footer("Reads the sign-in Claude Code and Codex already keep on this PC. Nothing is changed or refreshed. Claude's usage is fetched from Anthropic with Claude Code's own token; Codex's comes from its local logs (as fresh as your last Codex request). Usage in the Claude desktop or web app counts toward the same Claude plan limits.", x, y, w);
+        y = self.footer("Reads the sign-in Claude Code and Codex already keep on this PC; nothing is changed or refreshed. Claude usage comes from Anthropic using Claude Code's token. Codex usage comes from its local logs and is as recent as your last Codex request. Usage in the Claude apps counts toward the same plan limits.", x, y, w);
         y += 10.0;
         if !c.usage {
             return y;
         }
-        let bw = self.button(x + w - 110.0, y - 4.0, if self.usage_loading { "Loading…" } else { "Refresh" }, Hit::Refresh, 1);
-        let _ = bw;
-        let rep = self.usage.clone();
-        match rep {
+        let label = if self.usage_loading { "Refreshing…" } else { "Refresh" };
+        let bw = self.r.text_width(label, &self.f.title) + 32.0;
+        self.button(x + w - bw, y - 6.0, label, Hit::Refresh, 1);
+        match self.usage.clone() {
             None => {
-                let r = &self.r;
-                r.text("Loading…", &self.f.title, x + 16.0, y + 4.0, 200.0, 22.0, SUB, 1.0);
+                self.r.text("Loading…", &self.f.title, x + 2.0, y - 6.0, 200.0, 32.0, SUB, 1.0);
                 y += 40.0;
             }
             Some(rep) => {
                 y = self.usage_card(x, y, w, "Claude Code", &rep.claude, false);
-                y += 18.0;
+                y += 20.0;
                 y = self.usage_card(x, y, w, "Codex", &rep.codex, true);
             }
         }
@@ -1368,50 +1547,39 @@ impl AppWin {
     }
 
     fn usage_card(&mut self, x: f32, y: f32, w: f32, name: &str, s: &usage::Source, codex: bool) -> f32 {
+        let title = if s.plan.is_empty() { name.to_string() } else { format!("{name}  ·  {} plan", s.plan) };
+        let mut y = self.header(&title, x, y);
+        let lk = self.look;
+        let rh = 72.0;
+        let note_h = if s.note.is_empty() { 0.0 } else { self.r.measure(&s.note, &self.f.wrap, w - 32.0) + 28.0 };
+        let ch = s.windows.len() as f32 * rh + note_h;
+        self.card(x, y, w, ch.max(48.0));
         let r = &self.r;
-        let mut title = name.to_string();
-        if !s.plan.is_empty() {
-            title = format!("{name} · {}", s.plan);
-        }
-        r.text(&title.to_uppercase(), &self.f.head, x + 16.0, y + 8.0, w - 140.0, 18.0, SUB, 1.0);
-        let mut y = y + 32.0;
-        let rows = s.windows.len().max(1) as f32;
-        let rh = 64.0;
-        let note_h = if s.note.is_empty() { 0.0 } else { r.measure(&s.note, &self.f.wrap, w - 32.0) + 24.0 };
-        let ch = if s.windows.is_empty() { note_h.max(48.0) } else { rows * rh + note_h };
-        r.fill_rrect(x, y, w, ch, 12.0, CARD, 1.0);
         for (i, win) in s.windows.iter().enumerate() {
             let ry = y + i as f32 * rh;
             r.text(&win.label, &self.f.title, x + 16.0, ry + 12.0, w * 0.5, 22.0, TEXT, 1.0);
             let pct = format!("{:.0}% used", win.used);
-            let pw = r.text_width(&pct, &self.f.title);
-            r.text(&pct, &self.f.title, x + w - 16.0 - pw, ry + 12.0, pw + 2.0, 22.0, TEXT, 1.0);
+            let pw = r.text_width(&pct, &self.f.strong);
+            r.text(&pct, &self.f.strong, x + w - 16.0 - pw, ry + 12.0, pw + 2.0, 22.0, TEXT, 1.0);
             let bar = w - 32.0;
-            r.fill_rrect(x + 16.0, ry + 40.0, bar, 6.0, 3.0, FIELD, 1.0);
-            let col = if win.used >= 90.0 { RED } else if win.used >= 70.0 { ORANGE } else { BLUE };
-            r.fill_rrect(x + 16.0, ry + 40.0, (bar * win.used / 100.0).max(6.0), 6.0, 3.0, col, 1.0);
+            r.fill_rrect(x + 16.0, ry + 40.0, bar, 4.0, 2.0, WHITE, lk.fill_a + 0.02);
+            let col = if win.used >= 90.0 { RED } else if win.used >= 70.0 { ORANGE } else { ACCENT };
+            r.fill_rrect(x + 16.0, ry + 40.0, (bar * win.used / 100.0).clamp(4.0, bar), 4.0, 2.0, col, 1.0);
             if let Some(t) = win.resets_at {
-                let l = usage::reset_label(t);
-                let lw = r.text_width(&l, &self.f.small);
-                r.text(&l, &self.f.small, x + w - 16.0 - lw, ry + 50.0, lw + 2.0, 14.0, SUB, 1.0);
+                r.text(&usage::reset_label(t), &self.f.small, x + 16.0, ry + 48.0, bar, 18.0, SUB, 1.0);
             }
             if i + 1 < s.windows.len() {
-                r.fill_rrect(x + 16.0, ry + rh - 0.6, w - 16.0, 0.6, 0.0, SEP, 1.0);
+                r.fill_rrect(x + 16.0, ry + rh - 0.5, w - 32.0, 1.0, 0.0, WHITE, lk.line_a);
             }
         }
-        let mut ny = y + rows * rh;
-        if s.windows.is_empty() {
-            ny = y;
-        }
         if !s.note.is_empty() {
+            let ny = y + s.windows.len() as f32 * rh;
             let hgt = r.measure(&s.note, &self.f.wrap, w - 32.0);
-            r.text(&s.note, &self.f.wrap, x + 16.0, ny + 12.0, w - 32.0, hgt + 4.0, SUB, 1.0);
+            r.text(&s.note, &self.f.wrap, x + 16.0, ny + 14.0, w - 32.0, hgt + 4.0, SUB, 1.0);
         }
-        y += ch;
+        y += ch.max(48.0);
         if let (true, Some(at)) = (codex, s.as_of) {
             y = self.footer(&format!("As of {} (Codex's last request).", usage::ago_label(at)), x, y, w);
-        } else {
-            y += 4.0;
         }
         y
     }
@@ -1419,29 +1587,34 @@ impl AppWin {
     fn page_about(&mut self, x: f32, y: f32, w: f32) -> f32 {
         let Some(c) = self.cfg().map(|c| c.clone()) else { return y };
         let mut y = self.title("About", x, y);
+        y = self.header("Startup", x, y);
         self.card(x, y, w, ROW * 2.0);
         self.toggle_row(x, y, w, "Start with Windows", Tog::Autostart, if self.offscreen { true } else { sys::autostart_enabled() }, false);
-        self.toggle_row(x, y + ROW, w, "Open this window when the app starts", Tog::OpenOnLaunch, c.open_app_on_launch, true);
+        self.toggle_row(x, y + ROW, w, "Open this window at launch", Tog::OpenOnLaunch, c.open_app_on_launch, true);
         y += ROW * 2.0;
-        y = self.footer("When it starts with Windows, only the island appears. Open this window any time from the tray icon or by launching Dynamic Island again.", x, y, w);
+        y = self.footer("At Windows startup only the island appears. Open this window from the tray icon or by launching Dynamic Island again.", x, y, w);
         y += 10.0;
-        let mut bx = x;
-        bx += self.button(bx, y, "Open settings file", Hit::OpenCfg, 1) + 10.0;
-        self.button(bx, y, "Quit Dynamic Island", Hit::Quit, 2);
-        y += 54.0;
-        let r = &self.r;
-        let lines = [
-            format!("Dynamic Island {}", env!("CARGO_PKG_VERSION")),
-            "A smooth, lightweight island for Windows. Media controls, volume and battery, notifications, and an AI assistant.".to_string(),
-            "Shortcut: Ctrl+Alt+Space asks the assistant.  Notify from scripts: island.exe --notify \"Title\" \"Body\"".to_string(),
+        y = self.header("Dynamic Island", x, y);
+        let rows = [
+            ("Version", env!("CARGO_PKG_VERSION").to_string()),
+            ("Settings file", crate::config::path().to_string_lossy().into_owned()),
+            ("Ask the assistant", "Ctrl+Alt+Space".to_string()),
         ];
-        for (i, l) in lines.iter().enumerate() {
-            let f = if i == 0 { &self.f.title } else { &self.f.wrap };
-            let hgt = r.measure(l, f, w - 32.0).max(18.0);
-            r.text(l, f, x + 16.0, y, w - 32.0, hgt + 4.0, if i == 0 { TEXT } else { SUB }, 1.0);
-            y += hgt + 8.0;
+        self.card(x, y, w, ROW * rows.len() as f32);
+        for (i, (k, v)) in rows.iter().enumerate() {
+            let ry = y + i as f32 * ROW;
+            let r = &self.r;
+            r.text(k, &self.f.title, x + 16.0, ry, w * 0.35, ROW, TEXT, 1.0);
+            r.text(v, &self.f.sub, x + w * 0.35, ry, w * 0.65 - 16.0, ROW, SUB, 1.0);
+            if i + 1 < rows.len() {
+                self.sep(x, ry + ROW - 0.5, w);
+            }
         }
-        y
+        y += ROW * rows.len() as f32 + 16.0;
+        let mut bx = x;
+        bx += self.button(bx, y, "Open settings file", Hit::OpenCfg, 1) + 8.0;
+        self.button(bx, y, "Quit Dynamic Island", Hit::Quit, 2);
+        y + 32.0
     }
 
     // ---------- input ----------
@@ -1508,6 +1681,16 @@ impl AppWin {
                 a.cfg.scale = crate::app::SIZES[i as usize].0;
                 a.cfg.save();
                 a.rebuild_display();
+            }
+            Hit::Seg(3, i) => {
+                a.cfg.menu_style = if i == 1 { "oled" } else { "frosted" }.into();
+                a.cfg.save();
+                self.apply_style();
+            }
+            Hit::Seg(4, i) => {
+                a.cfg.menu_font = if i == 1 { "serif" } else { "modern" }.into();
+                a.cfg.save();
+                self.apply_style();
             }
             Hit::Seg(..) => {}
             Hit::Theme(i) => {
@@ -1624,44 +1807,37 @@ impl AppWin {
         ai::list_models(self.hwnd.0 as usize, WM_MODELS, p, key);
     }
 
-    fn field_rect(&self, f: Hit) -> Option<[f32; 4]> {
-        self.hits.iter().find(|(_, h)| *h == f).map(|(r, _)| *r)
-    }
-
+    /// Start typing into a field. The EDIT control lives outside the visible area; the field
+    /// itself draws the text, selection and caret.
     fn begin_edit(&mut self, f: Hit) {
+        if self.edit_field == Some(f) && !self.edit.is_invalid() {
+            return;
+        }
         self.end_edit(true);
-        let Some(rc) = self.field_rect(f) else { return };
-        let s = self.scale;
+        if self.offscreen {
+            return;
+        }
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE(0x80 /* ES_AUTOHSCROLL */ | if f == Hit::KeyField { 0x20 /* ES_PASSWORD */ } else { 0 });
-            let (fx, fy, fw, fh) = if f == Hit::Search {
-                (((rc[0] + 32.0) * s) as i32, ((rc[1] + 7.0) * s) as i32, ((rc[2] - 62.0) * s) as i32, (20.0 * s) as i32)
-            } else {
-                (((rc[0] + 14.0) * s) as i32, ((rc[1] + 10.0) * s) as i32, ((rc[2] - 28.0) * s) as i32, (21.0 * s) as i32)
+            let Ok(e) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), PCWSTR::null(), style, -8000, -8000, 400, 24, Some(self.hwnd), None, Some(hinst.into()), None) else { return };
+            let init = match f {
+                Hit::Search => Some((self.query.clone(), false)),
+                Hit::ModelField => crate::app().map(|a| (a.cfg.model_for(&a.cfg.provider), true)),
+                _ => None,
             };
-            let Ok(e) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), PCWSTR::null(), style, fx, fy, fw, fh, Some(self.hwnd), None, Some(hinst.into()), None) else { return };
-            if self.edit_font.is_invalid() {
-                self.edit_font = CreateFontW(-((15.0 * s) as i32), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
-                self.edit_brush = CreateSolidBrush(COLORREF(0x001E1C1C));
-            }
-            SendMessageW(e, WM_SETFONT, Some(WPARAM(self.edit_font.0 as usize)), Some(LPARAM(1)));
-            if f == Hit::Search {
-                let q = wide(&self.query);
-                let _ = SetWindowTextW(e, PCWSTR(q.as_ptr()));
-                SendMessageW(e, 0x00B1 /* EM_SETSEL */, Some(WPARAM(self.query.len())), Some(LPARAM(self.query.len() as isize)));
-            }
-            if f == Hit::ModelField {
-                if let Some(a) = crate::app() {
-                    let m = wide(&a.cfg.model_for(&a.cfg.provider));
-                    let _ = SetWindowTextW(e, PCWSTR(m.as_ptr()));
-                    SendMessageW(e, 0x00B1 /* EM_SETSEL */, Some(WPARAM(0)), Some(LPARAM(-1)));
-                }
+            if let Some((t, select_all)) = init {
+                let wt = wide(&t);
+                let _ = SetWindowTextW(e, PCWSTR(wt.as_ptr()));
+                let n = (wt.len() - 1) as isize;
+                SendMessageW(e, EM_SETSEL, Some(WPARAM(if select_all { 0 } else { n as usize })), Some(LPARAM(n)));
             }
             let _ = SetFocus(Some(e));
             self.edit = e;
             self.edit_field = Some(f);
+            SetTimer(Some(self.hwnd), T_CARET, 530, None);
         }
+        self.caret_t = std::time::Instant::now();
         self.animating = true;
     }
 
@@ -1675,6 +1851,7 @@ impl AppWin {
         let n = unsafe { GetWindowTextW(e, &mut buf) };
         let text = String::from_utf16_lossy(&buf[..n.max(0) as usize]).trim().to_string();
         unsafe {
+            let _ = KillTimer(Some(self.hwnd), T_CARET);
             let _ = DestroyWindow(e);
         }
         if f == Some(Hit::Search) && commit {
@@ -1746,16 +1923,9 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
     let xy = || ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
     match msg {
         WM_ERASEBKGND => return LRESULT(1),
-        // The background drifts at ~30 fps while the window is in front; frozen otherwise.
-        WM_ACTIVATE => {
-            if (wp.0 & 0xFFFF) != 0 {
-                SetTimer(Some(hwnd), T_AMBIENT, 33, None);
-            } else {
-                let _ = KillTimer(Some(hwnd), T_AMBIENT);
-            }
-        }
-        WM_TIMER if wp.0 == T_AMBIENT => {
-            if !a.animating && !IsIconic(hwnd).as_bool() {
+        // Caret blink while a field is being edited.
+        WM_TIMER if wp.0 == T_CARET => {
+            if !a.edit.is_invalid() {
                 a.paint();
             }
             return LRESULT(0);
@@ -1781,7 +1951,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         WM_GETMINMAXINFO => {
             let mm = &mut *(lp.0 as *mut MINMAXINFO);
             let s = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
-            mm.ptMinTrackSize = POINT { x: (720.0 * s) as i32, y: (480.0 * s) as i32 };
+            mm.ptMinTrackSize = POINT { x: (760.0 * s) as i32, y: (500.0 * s) as i32 };
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {
@@ -1790,7 +1960,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             let (x, y) = xy();
             let h = a.hit_at(x, y);
             a.set_hover(h);
-            let _ = SetCursor(LoadCursorW(None, if matches!(h, Some(Hit::KeyField | Hit::ModelField)) { IDC_IBEAM } else if h.is_some() { IDC_HAND } else { IDC_ARROW }).ok());
+            let text = matches!(h, Some(Hit::KeyField | Hit::ModelField | Hit::Search | Hit::TimerField));
+            let _ = SetCursor(LoadCursorW(None, if text { IDC_IBEAM } else if h.is_some() { IDC_HAND } else { IDC_ARROW }).ok());
             if a.animating {
                 a.paint();
             }
@@ -1805,7 +1976,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         WM_LBUTTONDOWN => {
             let (x, y) = xy();
             a.pressed = a.hit_at(x, y);
-            if a.pressed.is_none() {
+            if a.pressed.is_none() || (a.edit_field.is_some() && a.pressed != a.edit_field && a.pressed != Some(Hit::ClearSearch)) {
                 a.end_edit(true);
             }
             let _ = SetCapture(hwnd);
@@ -1820,8 +1991,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             if h.is_some() && h == p {
                 a.click(h.unwrap());
             }
-            a.animating = true;
-            if get().is_some() {
+            if let Some(a) = get() {
+                a.animating = true;
                 a.paint();
             }
         }
@@ -1832,32 +2003,37 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             return LRESULT(0);
         }
         WM_KEYDOWN => {
+            let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
             match VIRTUAL_KEY(wp.0 as u16) {
+                VK_ESCAPE if !a.query.is_empty() => {
+                    a.query.clear();
+                    a.scroll.snap(0.0);
+                }
                 VK_ESCAPE => {
                     let _ = DestroyWindow(hwnd); // frees `a`; don't touch it again
                     return LRESULT(0);
                 }
+                k if ctrl && k.0 == 'F' as u16 => a.begin_edit(Hit::Search),
                 VK_DOWN | VK_NEXT => a.scroll_by(if wp.0 as u16 == VK_NEXT.0 { a.h * 0.8 } else { 48.0 }),
                 VK_UP | VK_PRIOR => a.scroll_by(if wp.0 as u16 == VK_PRIOR.0 { -a.h * 0.8 } else { -48.0 }),
+                VK_HOME => a.scroll_by(-1e6),
+                VK_END => a.scroll_by(1e6),
                 _ => {}
             }
             a.paint();
             return LRESULT(0);
         }
-        WM_CTLCOLOREDIT => {
-            let hdc = HDC(wp.0 as *mut c_void);
-            SetTextColor(hdc, COLORREF(0x00FFFFFF));
-            SetBkColor(hdc, COLORREF(0x001E1C1C));
-            return LRESULT(a.edit_brush.0 as isize);
-        }
         WM_COMMAND if ((wp.0 >> 16) & 0xFFFF) == 0x0300 /* EN_CHANGE */ => {
-            if HWND(lp.0 as *mut c_void) == a.edit && a.edit_field == Some(Hit::Search) {
-                let mut buf = vec![0u16; 512];
-                let n = GetWindowTextW(a.edit, &mut buf);
-                a.query = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-                a.scroll.snap(0.0);
-                a.page_s.snap(0.6);
-                a.page_s.set(1.0);
+            if HWND(lp.0 as *mut c_void) == a.edit {
+                if a.edit_field == Some(Hit::Search) {
+                    let mut buf = vec![0u16; 512];
+                    let n = GetWindowTextW(a.edit, &mut buf);
+                    a.query = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+                    a.scroll.snap(0.0);
+                    a.page_s.snap(0.7);
+                    a.page_s.set(1.0);
+                }
+                a.caret_t = std::time::Instant::now();
                 a.animating = true;
                 a.paint();
             }
@@ -1885,12 +2061,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             let p = WIN;
             WIN = std::ptr::null_mut();
             if !p.is_null() {
-                let b = Box::from_raw(p);
-                if !b.edit_font.is_invalid() {
-                    let _ = DeleteObject(b.edit_font.into());
-                    let _ = DeleteObject(b.edit_brush.into());
-                }
-                drop(b);
+                drop(Box::from_raw(p));
             }
             return LRESULT(0);
         }
@@ -1899,26 +2070,45 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-/// --capture: render every page offscreen (for CI screenshots). Returns (label, w, h, pixels).
+/// --capture: render every page offscreen (for CI screenshots), in the Frosted style over a
+/// stand-in wallpaper, plus a few pages in OLED. Returns (label, w, h, pixels).
 pub fn capture_pages(usage_demo: usage::Report) -> Vec<(String, i32, i32, Vec<u8>)> {
     let mut out = Vec::new();
     let Some(mut aw) = AppWin::new(HWND::default(), true) else { return out };
     aw.usage = Some(usage_demo);
     aw.models = vec!["claude-haiku-5-5".into(), "claude-opus-5-5".into(), "claude-sonnet-5-5".into()];
     aw.status = Some(("Key works. 3 models available; pick one below.".into(), false));
-    for (i, (name, _)) in PAGES.iter().enumerate() {
-        aw.page = i;
-        aw.nav_s.snap(i as f32);
-        aw.page_s.snap(1.0);
+    let saved = aw.cfg().map(|c| c.menu_style.clone()).unwrap_or_default();
+    let mut shot = |aw: &mut AppWin, label: String| {
         for _ in 0..3 {
             aw.paint();
         }
-        out.push((format!("{i}_{}", name.to_lowercase().replace(' ', "_")), aw.r.wpx, aw.r.hpx, aw.r.pixels().to_vec()));
+        out.push((label, aw.r.wpx, aw.r.hpx, aw.r.pixels().to_vec()));
+    };
+    for style in ["frosted", "oled"] {
+        if let Some(c) = aw.cfg() {
+            c.menu_style = style.into();
+        }
+        aw.apply_style();
+        for (i, (name, _)) in PAGES.iter().enumerate() {
+            if style == "oled" && ![PAGE_HOME, PAGE_LOOK, PAGE_AI].contains(&i) {
+                continue;
+            }
+            aw.page = i;
+            aw.nav_s.snap(i as f32);
+            aw.page_s.snap(1.0);
+            let prefix = if style == "oled" { "oled_" } else { "" };
+            shot(&mut aw, format!("{prefix}{i}_{}", name.to_lowercase().replace(' ', "_")));
+        }
     }
+    if let Some(c) = aw.cfg() {
+        c.menu_style = "frosted".into();
+    }
+    aw.apply_style();
     aw.query = "glass".into();
-    for _ in 0..3 {
-        aw.paint();
+    shot(&mut aw, "9_search".into());
+    if let Some(c) = aw.cfg() {
+        c.menu_style = saved;
     }
-    out.push(("9_search".into(), aw.r.wpx, aw.r.hpx, aw.r.pixels().to_vec()));
     out
 }

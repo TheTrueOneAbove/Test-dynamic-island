@@ -747,21 +747,6 @@ impl Renderer {
         }
     }
 
-    pub fn stroke_rrect_grad(&self, x: f32, y: f32, w: f32, h: f32, r: f32, stops: &[(f32, Rgb, f32)], p0: (f32, f32), p1: (f32, f32), sw: f32) {
-        let rr = D2D1_ROUNDED_RECT { rect: rect(x, y, w, h), radiusX: r, radiusY: r };
-        if let Some(b) = self.lgrad(stops, p0, p1) {
-            unsafe { self.t().DrawRoundedRectangle(&rr, &b, sw, None) };
-        }
-    }
-
-    /// Text painted with a horizontal gradient.
-    pub fn text_grad(&self, s: &str, f: &IDWriteTextFormat, x: f32, y: f32, w: f32, h: f32, stops: &[(f32, Rgb, f32)], gw: f32) {
-        let wide: Vec<u16> = s.encode_utf16().collect();
-        if let Some(b) = self.lgrad(stops, (x, y), (x + gw, y + h * 0.3)) {
-            unsafe { self.t().DrawText(&wide, f, &rect(x, y, w, h), &b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL) };
-        }
-    }
-
     /// Soft radial glow (colour fading to transparent).
     pub fn glow(&self, cx: f32, cy: f32, rx: f32, ry: f32, c: Rgb, a: f32) {
         unsafe {
