@@ -232,6 +232,8 @@ class MainActivity : Activity() {
 
         showDemo(0)
         ui.postDelayed(demoLoop, 1800)
+        // Debug builds only (CI): switch the island on without tapping.
+        if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 && intent?.getBooleanExtra("enable", false) == true) setEnabled(true)
     }
 
     // ---------- look ----------
