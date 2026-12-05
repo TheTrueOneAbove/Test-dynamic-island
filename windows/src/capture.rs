@@ -211,6 +211,24 @@ pub fn run(a: &mut App, dir: &str) {
         }
     }
 
+    // How long one full glow frame takes on big screens (it runs on the UI thread).
+    for (gw, gh) in [(2560, 1440), (3840, 2160)] {
+        let th = (crate::glow::thickness(gw, gh) as f32 * 1.15) as i32;
+        let mut ms = 0.0;
+        for k in 0..5 {
+            let t0 = std::time::Instant::now();
+            for (x, y, w, h) in [(0, 0, gw, th), (0, gh - th, gw, th), (0, th, th, gh - 2 * th), (gw - th, th, th, gh - 2 * th)] {
+                let mut px = vec![0u8; (w * h * 4) as usize];
+                crate::glow::render(&mut px, w, h, x, y, gw, gh, k as f32 * 0.1, 1.0);
+            }
+            ms += t0.elapsed().as_secs_f64() * 1000.0 / 5.0;
+        }
+        let line = format!("glow frame {gw}x{gh}: {ms:.2} ms\n");
+        let p = dir.join("metrics.txt");
+        let old = std::fs::read_to_string(&p).unwrap_or_default();
+        let _ = std::fs::write(&p, old + &line);
+    }
+
     // The screen-edge glow, on a 1280x720 "screen".
     for (i, tt) in [0.15f32, 0.6, 2.0].iter().enumerate() {
         let (gw, gh) = (1280, 720);

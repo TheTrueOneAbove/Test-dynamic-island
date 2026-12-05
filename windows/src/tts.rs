@@ -1,5 +1,5 @@
 //! Reading replies aloud. "Natural" sends the reply text to OpenAI's speech endpoint (with the
-//! user's own OpenAI key) and plays the returned WAV; otherwise, or if that fails, the built-in
+//! user's own OpenAI key), wraps the returned raw PCM in a WAV header and plays it; otherwise, or if that fails, the built-in
 //! Windows voice (SAPI) speaks it offline.
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,6 +13,13 @@ pub const VOICES: &[(&str, &str)] = &[("nova", "Nova"), ("shimmer", "Shimmer"), 
 
 const STYLE: &str = "Speak like a polished phone assistant: warm, calm, friendly and clear, with natural pacing and \
                      gentle intonation. Conversational, never robotic or overly excited.";
+
+/// Why the last natural-voice request failed (shown in the app), if it did.
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn last_error() -> Option<String> {
+    LAST_ERROR.lock().ok()?.clone()
+}
 
 /// Kept alive while PlaySound reads it asynchronously.
 static PLAYING: Mutex<Option<Vec<u8>>> = Mutex::new(None);
@@ -106,12 +113,55 @@ pub fn body(voice: &str, text: &str) -> serde_json::Value {
         "voice": voice,
         "input": text,
         "instructions": STYLE,
-        "response_format": "wav",
+        "response_format": "pcm",
     })
 }
 
 fn fetch(key: &str, voice: &str, text: &str) -> Option<Vec<u8>> {
     let headers = format!("content-type: application/json\r\nAuthorization: Bearer {key}\r\n");
-    let (status, raw) = crate::ai::request("POST", "api.openai.com", "/v1/audio/speech", &headers, body(voice, text).to_string().as_bytes()).ok()?;
-    (status == 200 && raw.starts_with(b"RIFF")).then_some(raw)
+    let r = crate::ai::request("POST", "api.openai.com", "/v1/audio/speech", &headers, body(voice, text).to_string().as_bytes());
+    let (res, err) = match r {
+        Ok((200, raw)) if raw.len() > 44 => (Some(wav(&raw)), None),
+        Ok((200, _)) => (None, Some("empty audio".to_string())),
+        Ok((401 | 403, _)) => (None, Some("OpenAI rejected the key".to_string())),
+        Ok((429, _)) => (None, Some("OpenAI rate limit or no credit".to_string())),
+        Ok((s, _)) => (None, Some(format!("HTTP {s}"))),
+        Err(e) => (None, Some(e)),
+    };
+    if let Ok(mut g) = LAST_ERROR.lock() {
+        *g = err;
+    }
+    res
+}
+
+/// Raw 16-bit mono PCM at 24 kHz (OpenAI's "pcm" format) → a WAV PlaySound accepts.
+pub fn wav(pcm: &[u8]) -> Vec<u8> {
+    let n = (pcm.len() & !1) as u32;
+    let mut w = Vec::with_capacity(44 + n as usize);
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + n).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    w.extend_from_slice(&1u16.to_le_bytes()); // mono
+    w.extend_from_slice(&24_000u32.to_le_bytes());
+    w.extend_from_slice(&48_000u32.to_le_bytes()); // byte rate
+    w.extend_from_slice(&2u16.to_le_bytes()); // block align
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&n.to_le_bytes());
+    w.extend_from_slice(&pcm[..n as usize]);
+    w
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn wav_header() {
+        let w = super::wav(&[1, 2, 3, 4, 5]);
+        assert_eq!(&w[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(w[4..8].try_into().unwrap()), 36 + 4);
+        assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()), 4);
+        assert_eq!(w.len(), 48);
+    }
 }

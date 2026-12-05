@@ -77,12 +77,17 @@ fn post_back<T: Send + 'static>(hwnd: usize, msg: u32, wp: usize, v: T) {
 pub fn ask(hwnd: usize, msg: u32, provider_id: String, key: String, model: String, history: Vec<Turn>, screen: Option<windows::Win32::Foundation::RECT>) {
     let _ = std::thread::Builder::new().name("assistant".into()).stack_size(1024 * 1024).spawn(move || {
         let img = screen.and_then(crate::screen::snapshot_b64);
-        let img = img.as_deref();
-        let res = match provider(&provider_id) {
+        let call = |img: Option<&str>| match provider(&provider_id) {
             Some(p) if p.api == Api::Anthropic => call_anthropic(&key, &model, &history, img),
             Some(p) => call_openai(p, &key, &model, &history, img),
             None => Err("Unknown AI provider — pick one in the app.".into()),
         };
+        let mut res = call(img.as_deref());
+        if img.is_some() && res.as_ref().is_err_and(|e| e.starts_with(NO_IMAGE)) {
+            // This model can't read images: answer without the screenshot, and say so.
+            res = call(None).map(|t| format!("{t}\n\n(This model can't see images, so I answered without your screen. Pick a vision model in the app.)"));
+        }
+        let res = res.map_err(|e| e.trim_start_matches(NO_IMAGE).to_string());
         post_back(hwnd, msg, 0, res);
     });
 }
@@ -114,6 +119,18 @@ fn auth_headers(p: &Provider, key: &str) -> String {
             }
             h
         }
+    }
+}
+
+/// Marks a request rejected with an image attached, so it can be retried without one.
+const NO_IMAGE: &str = "\u{1}noimg:";
+
+fn http_error_img(status: u32, v: &Value, p: &Provider, img: bool) -> String {
+    let e = http_error(status, v, p);
+    if img && matches!(status, 400 | 404 | 413 | 415 | 422) {
+        format!("{NO_IMAGE}{e}")
+    } else {
+        e
     }
 }
 
@@ -182,7 +199,7 @@ fn call_openai(p: &Provider, key: &str, model: &str, history: &[Turn], img: Opti
     let (status, raw) = request("POST", p.host, &format!("{}/chat/completions", p.prefix), &headers, body.to_string().as_bytes())?;
     let v: Value = serde_json::from_slice(&raw).map_err(|_| format!("Unexpected response (HTTP {status})"))?;
     if status != 200 {
-        return Err(http_error(status, &v, p));
+        return Err(http_error_img(status, &v, p, img.is_some()));
     }
     let text = parse_openai_reply(&v);
     if text.is_empty() {
@@ -222,7 +239,7 @@ fn call_anthropic(key: &str, model: &str, history: &[Turn], img: Option<&str>) -
     let (status, raw) = request("POST", p.host, "/v1/messages", &headers, body.to_string().as_bytes())?;
     let v: Value = serde_json::from_slice(&raw).map_err(|_| format!("Unexpected response (HTTP {status})"))?;
     if status != 200 {
-        return Err(http_error(status, &v, p));
+        return Err(http_error_img(status, &v, p, img.is_some()));
     }
     if v["stop_reason"] == "refusal" {
         return Err("I can't help with that one.".into());

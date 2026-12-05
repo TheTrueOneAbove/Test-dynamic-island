@@ -4,11 +4,14 @@
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::*;
 
-/// Words that suggest the question is about what's on screen ("auto" mode).
+/// Phrases that point at something on screen ("when asked" mode). Deliberately narrow:
+/// "write an email" or "explain recursion" must not send a screenshot.
 const HINTS: &[&str] = &[
-    "screen", "this", "these", "that", "look", "see", "seeing", "error", "page", "window", "tab", "here", "showing",
-    "shown", "open", "image", "picture", "photo", "code", "bug", "read", "explain", "what's on", "whats on", "summarize",
-    "summarise", "translate", "chart", "graph", "email", "document", "doc", "website", "site", "video",
+    "screen", "screenshot", "on screen", "look at", "looking at", "see this", "see that", "what's this", "whats this",
+    "what is this", "what's that on", "this page", "this error", "this window", "this tab", "this site", "this website",
+    "this code", "this image", "this picture", "this message", "this email", "this video", "this chart", "this graph",
+    "this document", "this doc", "this text", "this app", "this game", "this file", "this form", "this one here",
+    "in front of me", "i'm looking at", "im looking at", "showing here", "what am i looking",
 ];
 
 /// Should a screenshot go with this question? `mode` is the config's "off" | "auto" | "always".
@@ -16,10 +19,9 @@ pub fn wants(mode: &str, question: &str) -> bool {
     match mode {
         "always" => true,
         "auto" => {
-            let q = question.to_lowercase();
-            q.split(|c: char| !c.is_alphanumeric() && c != '\'')
-                .any(|w| HINTS.contains(&w))
-                || HINTS.iter().any(|h| h.contains(' ') && q.contains(h))
+            let q: String = question.to_lowercase().replace('\u{2019}', "'");
+            let q = format!(" {} ", q.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+            HINTS.iter().any(|h| q.contains(&format!(" {h} ")))
         }
         _ => false,
     }
@@ -146,8 +148,14 @@ mod tests {
     #[test]
     fn auto_mode() {
         assert!(wants("auto", "what's this error?"));
-        assert!(wants("auto", "Summarize the page"));
+        assert!(wants("auto", "Summarize this page"));
+        assert!(wants("auto", "can you look at my screen"));
+        assert!(wants("auto", "what is this?"));
         assert!(!wants("auto", "what's the capital of France"));
+        assert!(!wants("auto", "write an email to my boss"));
+        assert!(!wants("auto", "explain recursion"));
+        assert!(!wants("auto", "what's that song that goes la la"));
+        assert!(!wants("auto", "open notepad"));
         assert!(!wants("off", "look at my screen"));
         assert!(wants("always", "hi"));
     }
