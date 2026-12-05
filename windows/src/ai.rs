@@ -57,6 +57,7 @@ fn system_prompt() -> String {
          Your replies appear in a small card (and may be read aloud), so be warm, direct and brief: 1-3 short sentences, under 60 words, \
          plain text only (no markdown, no lists, no emoji) unless the user explicitly asks for more. \
          You cannot control the PC beyond what the user can already see; if asked to do something you cannot do, say so in one sentence. \
+         When a screenshot of the user's screen is attached, use it to answer: refer to what is visible concretely, and don't describe the whole screen unless asked. \
          Local time: {:04}-{:02}-{:02} {:02}:{:02}.",
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute
     )
@@ -72,11 +73,14 @@ fn post_back<T: Send + 'static>(hwnd: usize, msg: u32, wp: usize, v: T) {
 }
 
 /// Fire-and-forget: runs on its own thread, posts `Box<Result<String,String>>` to `hwnd`.
-pub fn ask(hwnd: usize, msg: u32, provider_id: String, key: String, model: String, history: Vec<Turn>) {
-    let _ = std::thread::Builder::new().name("assistant".into()).stack_size(512 * 1024).spawn(move || {
+/// With `screen`, that monitor is captured first and sent with the latest question only.
+pub fn ask(hwnd: usize, msg: u32, provider_id: String, key: String, model: String, history: Vec<Turn>, screen: Option<windows::Win32::Foundation::RECT>) {
+    let _ = std::thread::Builder::new().name("assistant".into()).stack_size(1024 * 1024).spawn(move || {
+        let img = screen.and_then(crate::screen::snapshot_b64);
+        let img = img.as_deref();
         let res = match provider(&provider_id) {
-            Some(p) if p.api == Api::Anthropic => call_anthropic(&key, &model, &history),
-            Some(p) => call_openai(p, &key, &model, &history),
+            Some(p) if p.api == Api::Anthropic => call_anthropic(&key, &model, &history, img),
+            Some(p) => call_openai(p, &key, &model, &history, img),
             None => Err("Unknown AI provider — pick one in the app.".into()),
         };
         post_back(hwnd, msg, 0, res);
@@ -143,12 +147,36 @@ pub fn parse_models(v: &Value) -> Vec<String> {
     ids
 }
 
-fn call_openai(p: &Provider, key: &str, model: &str, history: &[Turn]) -> Result<String, String> {
+/// Text of a turn, plus the screenshot on the latest user turn.
+fn content(t: &Turn, last: bool, img: Option<&str>, anthropic: bool) -> Value {
+    match img {
+        Some(b) if last && t.user => {
+            let image = if anthropic {
+                json!({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}})
+            } else {
+                json!({"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{b}")}})
+            };
+            json!([image, {"type": "text", "text": format!("(Attached: a screenshot of my screen right now.)\n{}", t.text)}])
+        }
+        _ => json!(t.text),
+    }
+}
+
+fn to_messages(history: &[Turn], img: Option<&str>, anthropic: bool) -> Vec<Value> {
+    let n = history.len();
+    history
+        .iter()
+        .enumerate()
+        .map(|(i, t)| json!({"role": if t.user {"user"} else {"assistant"}, "content": content(t, i + 1 == n, img, anthropic)}))
+        .collect()
+}
+
+fn call_openai(p: &Provider, key: &str, model: &str, history: &[Turn], img: Option<&str>) -> Result<String, String> {
     if model.trim().is_empty() {
         return Err(format!("Pick a {} model in the app (AI → Test key).", p.name));
     }
     let mut messages = vec![json!({"role": "system", "content": system_prompt()})];
-    messages.extend(history.iter().map(|t| json!({"role": if t.user {"user"} else {"assistant"}, "content": t.text})));
+    messages.extend(to_messages(history, img, false));
     let body = json!({"model": model, "messages": messages});
     let headers = format!("content-type: application/json\r\n{}", auth_headers(p, key));
     let (status, raw) = request("POST", p.host, &format!("{}/chat/completions", p.prefix), &headers, body.to_string().as_bytes())?;
@@ -175,12 +203,9 @@ pub fn parse_openai_reply(v: &Value) -> String {
     s.trim().to_string()
 }
 
-fn call_anthropic(key: &str, model: &str, history: &[Turn]) -> Result<String, String> {
+fn call_anthropic(key: &str, model: &str, history: &[Turn], img: Option<&str>) -> Result<String, String> {
     let p = provider("anthropic").unwrap();
-    let messages: Vec<Value> = history
-        .iter()
-        .map(|t| json!({"role": if t.user {"user"} else {"assistant"}, "content": t.text}))
-        .collect();
+    let messages = to_messages(history, img, true);
     let mut body = json!({
         "model": model,
         "max_tokens": 4096, // thinking counts against this on Opus; replies stay short via the system prompt
@@ -280,6 +305,17 @@ mod tests {
     fn models_parse() {
         let v: Value = serde_json::from_str(r#"{"data":[{"id":"models/gemini-x"},{"id":"b"},{"id":"a"},{"id":"b"}]}"#).unwrap();
         assert_eq!(parse_models(&v), vec!["a", "b", "gemini-x"]);
+    }
+    #[test]
+    fn image_only_on_latest_user_turn() {
+        let h = vec![Turn { user: true, text: "a".into() }, Turn { user: false, text: "b".into() }, Turn { user: true, text: "c".into() }];
+        let m = to_messages(&h, Some("QUJD"), true);
+        assert!(m[0]["content"].is_string());
+        assert_eq!(m[2]["content"][0]["source"]["data"], "QUJD");
+        assert!(m[2]["content"][1]["text"].as_str().unwrap().ends_with("c"));
+        let o = to_messages(&h, Some("QUJD"), false);
+        assert_eq!(o[2]["content"][0]["image_url"]["url"], "data:image/jpeg;base64,QUJD");
+        assert!(to_messages(&h, None, true)[2]["content"].is_string());
     }
     #[test]
     fn openai_reply_parse() {

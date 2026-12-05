@@ -829,6 +829,17 @@ impl Renderer {
         }
     }
 
+    /// Stroke a shape with a linear gradient from p0 to p1 (any direction).
+    pub fn stroke_shape_lgrad(&self, g: &ID2D1PathGeometry, stops: &[(f32, Rgb, f32)], p0: (f32, f32), p1: (f32, f32), sw: f32) {
+        if let Some(b) = self.lgrad(stops, p0, p1) {
+            unsafe { self.t().DrawGeometry(g, &b, sw, None) };
+        }
+    }
+
+    pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, c: Rgb, a: f32, sw: f32) {
+        unsafe { self.t().DrawLine(pt(x0, y0), pt(x1, y1), self.b(c, a), sw, None) };
+    }
+
     /// Draw a bitmap into a rounded square (album art / video thumbnail).
     pub fn art(&self, bmp: &ID2D1Bitmap, x: f32, y: f32, size: f32, r: f32, a: f32) {
         unsafe {

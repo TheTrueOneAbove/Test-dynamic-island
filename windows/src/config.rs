@@ -67,6 +67,15 @@ pub struct Config {
     pub menu_style: String,
     /// The app window's typeface: "modern" (Segoe UI) or "serif" (Times New Roman).
     pub menu_font: String,
+    /// Let the assistant see the screen: "off", "auto" (when the question mentions it) or "always".
+    pub ai_screen: String,
+    /// Glowing screen edge while the assistant looks at the screen.
+    pub screen_glow: bool,
+    /// Pull the island down to open the question box.
+    pub pull_down: bool,
+    /// "natural" (OpenAI neural voice, needs an OpenAI key) or "windows" (offline SAPI voice).
+    pub tts_voice: String,
+    pub voice_name: String,
 }
 
 impl Default for Config {
@@ -104,6 +113,11 @@ impl Default for Config {
             glass_fps: 30,
             menu_style: "frosted".into(),
             menu_font: "modern".into(),
+            ai_screen: "off".into(),
+            screen_glow: true,
+            pull_down: true,
+            tts_voice: "natural".into(),
+            voice_name: "nova".into(),
         }
     }
 }
@@ -174,6 +188,14 @@ impl Config {
         if let Ok(s) = serde_json::to_string_pretty(self) {
             let _ = std::fs::write(path(), s);
         }
+    }
+
+    /// (OpenAI key, voice) when replies should use the natural voice.
+    pub fn natural_voice(&self) -> Option<(String, String)> {
+        if self.tts_voice != "natural" {
+            return None;
+        }
+        Some((self.key_for("openai")?, self.voice_name.clone()))
     }
 
     /// Key for the selected provider (encrypted store, then the provider's env variable).

@@ -3,7 +3,8 @@ use crate::ai::{self, Turn};
 use crate::anim::{self, Spring};
 use crate::config::{theme_for, Config, Rgb, Shape, Theme};
 use crate::media::{MediaCmd, Snapshot};
-use crate::sys::{self, Tts, VolumeWatch};
+use crate::sys::{self, VolumeWatch};
+use crate::tts::Tts;
 use crate::ui::{Renderer, LAYER_H};
 use crate::voice::VoiceCmd;
 use std::sync::mpsc::Sender;
@@ -111,6 +112,10 @@ struct Outgoing {
     th: f32,
 }
 
+/// Pull-down: how far (DIPs, after rubber-banding) opens the prompt, and the most it stretches.
+const PULL_OPEN: f32 = 44.0;
+const PULL_MAX: f32 = 90.0;
+
 pub struct App {
     pub cfg: Config,
     pub theme: Theme,
@@ -138,6 +143,13 @@ pub struct App {
     /// Pressed transport button and its press amount.
     btn: Option<usize>,
     btn_s: Spring,
+    /// Apple Intelligence rim + halo while the assistant is active (0..1).
+    aiv: Spring,
+    /// Pull-down gesture: how far the island has been dragged down (DIPs, rubber-banded).
+    pull: Spring,
+    pub pull_from: Option<f32>,
+    /// The current question is being answered with a screenshot.
+    pub looking: bool,
     force_swap: bool,
     cout: Spring,
     in_delay: f32,
@@ -214,7 +226,7 @@ impl App {
         let mut a = App {
             cfg, theme, hwnd, r, scale, mon,
             w: Spring::new(34.0), h: Spring::new(34.0), rad: Spring::new(17.0), press: Spring::with(1.0, anim::PRESS),
-            cin: Spring::with(0.0, anim::CONTENT), act: Spring::with(0.0, anim::Preset::new(0.45, 1.0)), vis: Spring::with(0.0, anim::Preset::new(0.32, 1.0)), pp: Spring::with(0.0, anim::Preset::new(0.28, 1.0)), eq: Spring::with(0.0, anim::Preset::new(0.5, 1.0)), vol_s: Spring::with(0.0, anim::Preset::new(0.22, 1.0)), btn: None, btn_s: Spring::with(0.0, anim::Preset::new(0.16, 1.0)), force_swap: false, cout: Spring::with(0.0, anim::Preset::new(0.20, 1.0)),
+            cin: Spring::with(0.0, anim::CONTENT), act: Spring::with(0.0, anim::Preset::new(0.45, 1.0)), vis: Spring::with(0.0, anim::Preset::new(0.32, 1.0)), pp: Spring::with(0.0, anim::Preset::new(0.28, 1.0)), eq: Spring::with(0.0, anim::Preset::new(0.5, 1.0)), vol_s: Spring::with(0.0, anim::Preset::new(0.22, 1.0)), btn: None, btn_s: Spring::with(0.0, anim::Preset::new(0.16, 1.0)), aiv: Spring::with(0.0, anim::Preset::new(0.5, 1.0)), pull: Spring::with(0.0, anim::Preset::new(0.34, 0.68)), pull_from: None, looking: false, force_swap: false, cout: Spring::with(0.0, anim::Preset::new(0.20, 1.0)),
             in_delay: 0.0, layer: 0, out: None, cur_tw: 0.0, cur_th: 0.0,
             hover: false, toast: None, cl: Cl::Off, cl_until: None, media: None,
             media_tx, voice_tx, history: Vec::new(), tts: Tts::new(), vol: None,
@@ -311,8 +323,9 @@ impl App {
             Kind::Vol | Kind::Bat => (264.0, 46.0, 23.0),
             Kind::Note => (372.0, 72.0, if notch { 26.0 } else { 32.0 }),
             Kind::Timer => (if notch { 252.0 } else { 236.0 }, 36.0, 18.0),
-            Kind::Listen | Kind::Think => (244.0, 52.0, 26.0),
-            Kind::Type => (392.0, 52.0, 26.0),
+            Kind::Listen => (264.0, 56.0, 28.0),
+            Kind::Think => (if self.looking { 300.0 } else { 220.0 }, 56.0, 28.0),
+            Kind::Type => (400.0, 56.0, 28.0),
             Kind::Reply => {
                 let th = match &self.cl {
                     Cl::Reply(_, h) | Cl::Error(_, h) => *h,
@@ -375,6 +388,11 @@ impl App {
             self.rad.set_with(tr, p);
         }
         self.act.set(if k == Kind::Idle { 0.0 } else { 1.0 });
+        self.aiv.set(match k {
+            Kind::Think | Kind::Listen => 1.0,
+            Kind::Type => 0.55,
+            _ => 0.0,
+        });
         self.vis.set(if k == Kind::Idle && !self.cfg.idle_visible { 0.0 } else { 1.0 });
         let swap = k != self.last_kind || std::mem::take(&mut self.force_swap);
         if swap || (tw, th) != (self.cur_tw, self.cur_th) {
@@ -455,6 +473,10 @@ impl App {
     }
 
     pub fn set_cl(&mut self, cl: Cl, secs: Option<f32>) {
+        if !matches!(cl, Cl::Thinking) {
+            self.looking = false;
+            crate::glow::hide();
+        }
         self.cl = cl;
         self.cl_until = secs.map(|s| crate::clock::now() + Duration::from_secs_f32(s));
         self.arm_expiry();
@@ -685,7 +707,7 @@ impl App {
         } else if self.cin.target != 1.0 {
             self.cin.set(1.0);
         }
-        for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.cout, &mut self.act, &mut self.vis, &mut self.pp, &mut self.eq, &mut self.vol_s, &mut self.btn_s] {
+        for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.cout, &mut self.act, &mut self.vis, &mut self.pp, &mut self.eq, &mut self.vol_s, &mut self.btn_s, &mut self.aiv, &mut self.pull] {
             s.step(dt);
         }
         if self.out.is_some() && self.cout.x <= 0.01 && self.cout.v.abs() < 0.05 {
@@ -706,11 +728,14 @@ impl App {
             && self.eq.settled_eps(0.003)
             && self.vol_s.settled_eps(0.002)
             && self.btn_s.settled_eps(0.003)
+            && self.aiv.settled_eps(0.003)
+            && self.pull.settled_eps(0.2)
+            && self.pull_from.is_none()
             && self.cin.target == 1.0
             && self.in_delay <= 0.0
             && self.out.is_none();
         if done {
-            for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.act, &mut self.vis, &mut self.pp, &mut self.eq, &mut self.vol_s, &mut self.btn_s] {
+            for s in [&mut self.w, &mut self.h, &mut self.rad, &mut self.press, &mut self.cin, &mut self.act, &mut self.vis, &mut self.pp, &mut self.eq, &mut self.vol_s, &mut self.btn_s, &mut self.aiv, &mut self.pull] {
                 s.finish();
             }
             if !self.live() {
@@ -736,7 +761,8 @@ impl App {
         let liquid = self.liquid();
         let sc = self.scale;
         let p = self.press.x;
-        let (w, h) = (self.w.x.max(0.0) * p, self.h.x.max(0.0) * (1.0 - (1.0 - p) * 0.6));
+        let (pw, ph) = self.pull_extra();
+        let (w, h) = ((self.w.x.max(0.0) + pw) * p, (self.h.x.max(0.0) + ph) * (1.0 - (1.0 - p) * 0.6));
         let ix = (WIN_W - w) / 2.0 + self.shift.0;
         let iy = self.top() + self.shift.1;
         let rad = self.rad.x.max(0.0).min(h / 2.0).min(w / 2.0);
@@ -745,7 +771,7 @@ impl App {
 
         // Dirty rect = this frame's island (+ shadow) ∪ last frame's.
         let cur_box = if visible {
-            let (ml, mt, mb) = (18.0, 8.0, 28.0);
+            let (ml, mt, mb) = (30.0, 8.0, 34.0);
             RECT {
                 left: ((ix - ml) * sc).floor() as i32,
                 top: ((iy - mt) * sc).floor().max(0.0) as i32,
@@ -791,6 +817,17 @@ impl App {
             let faded = vis < 0.999;
             if faded {
                 r.push_opacity(vis * vis);
+            }
+            let aiv = self.aiv.x.clamp(0.0, 1.2);
+            if aiv > 0.004 && !oled {
+                // Siri-style halo: soft colour blooms that drift around beneath the island.
+                for k in 0..4 {
+                    let u = k as f32 / 4.0 + t * 0.06;
+                    let c = crate::glow::palette(u);
+                    let ox = (t * 0.8 + k as f32 * 1.7).sin() * w * 0.16;
+                    let oy = (t * 1.1 + k as f32 * 2.3).cos() * 4.0;
+                    r.glow(ix + w / 2.0 + ox, iy + h * 0.6 + oy, w * 0.32, h * 0.6 + 8.0, c, 0.22 * aiv.min(1.0));
+                }
             }
             if let Ok(g) = r.shape(ix, iy, w, h, rad, if notch { 12.0 } else { 0.0 }) {
                 if !notch && !oled && !glass && !liquid {
@@ -839,6 +876,33 @@ impl App {
                     let s = (0.9 + 0.1 * self.cin.x.min(1.04)) * p;
                     let fade = anim::smooth(0.0, 0.85, a);
                     r.composite(self.layer, &g, cx - tw * s / 2.0, iy + (h - tht * s) / 2.0, s, fade, (1.0 - a) * blur_k);
+                }
+                if aiv > 0.004 {
+                    // Apple Intelligence rim: the palette sweeping around the edge.
+                    let ang = t * 1.4;
+                    let (dx, dy) = (ang.cos() * w * 0.55, ang.sin() * h * 0.9);
+                    let (mx, my) = (ix + w / 2.0, iy + h / 2.0);
+                    let k = aiv.min(1.0) * if oled { 0.7 } else { 1.0 };
+                    let stops: Vec<(f32, Rgb, f32)> = (0..=6).map(|i| (i as f32 / 6.0, crate::glow::palette(i as f32 / 6.0 + t * 0.07), 0.95 * k)).collect();
+                    r.stroke_shape_lgrad(&g, &stops, (mx - dx, my - dy), (mx + dx, my + dy), 1.8 + 0.6 * (t * 2.0).sin().abs());
+                }
+                let pull = self.pull.x;
+                if pull > 6.0 && self.cfg.pull_down {
+                    // Pulling the island down: an orb and a hint grow into the space.
+                    let k = anim::smooth(6.0, 40.0, pull);
+                    r.clip(ix, iy, w, h);
+                    r.push_opacity(k);
+                    let ready = pull >= PULL_OPEN;
+                    let label = if ready { "Release to ask" } else { "Pull to ask" };
+                    let tw0 = r.text_width(label, &r.f_title);
+                    let orb_r = 8.0 + 3.0 * k;
+                    let total = orb_r * 2.6 + 10.0 + tw0;
+                    let x0 = ix + (w - total) / 2.0;
+                    let cyy = iy + h - 26.0 * (0.6 + 0.4 * k);
+                    self.draw_orb(x0 + orb_r * 1.3, cyy, orb_r, t, ready, 0.0);
+                    r.text(label, &r.f_title, x0 + orb_r * 2.6 + 10.0, cyy - 10.5, tw0 + 4.0, 21.0, txt, if ready { 1.0 } else { 0.75 });
+                    r.pop_opacity();
+                    r.unclip();
                 }
             }
             if faded {
@@ -935,34 +999,29 @@ impl App {
             }
             Kind::Listen | Kind::Think => {
                 let listen = matches!(kind, Kind::Listen);
-                let (ox, oy) = (28.0, cy);
-                // Orb: breathing core + two expanding rings.
-                for k in 0..2 {
-                    let ph = ((t * if listen { 0.9 } else { 0.6 }) + k as f32 * 0.5).fract();
-                    r.stroke_rrect(ox - 10.0 - ph * 9.0, oy - 10.0 - ph * 9.0, 20.0 + ph * 18.0, 20.0 + ph * 18.0, 10.0 + ph * 9.0, accent2, (1.0 - ph) * 0.55, 1.4);
-                }
-                let breathe = 1.0 + 0.10 * (t * if listen { 4.2 } else { 2.4 }).sin();
-                r.fill_ellipse(ox, oy, 11.0 * breathe, accent2, 0.45);
-                r.fill_ellipse(ox, oy, 8.0 * breathe, accent, 1.0);
-                r.fill_ellipse(ox - 2.5, oy - 2.5, 2.6, [1.0; 3], 0.55);
+                self.draw_orb(32.0, cy, 13.0, t, listen, if listen { 1.0 } else { 0.0 });
                 let label = match &self.cl {
                     Cl::Listening(s) => s.clone(),
+                    _ if self.looking => "Looking at your screen".to_string(),
                     _ => "Thinking".to_string(),
                 };
-                r.text(&label, &r.f_title, 52.0, cy - 10.5, w - 112.0, 21.0, txt, 1.0);
-                if listen {
+                let right = if listen { 62.0 } else { 18.0 };
+                r.text(&label, &r.f_title, 60.0, cy - 10.5, w - 60.0 - right, 21.0, txt, 1.0);
+                if !listen {
+                    // A soft highlight sweeps across the label (the "shimmer" on iOS).
+                    let lw = r.text_width(&label, &r.f_title);
+                    let sx = 60.0 + ((t * 0.55).fract() * 1.8 - 0.4) * lw;
+                    r.clip(60.0, cy - 11.0, lw + 2.0, 22.0);
+                    r.fill_rrect_grad(sx - 30.0, cy - 11.0, 60.0, 22.0, 0.0, &[(0.0, [0.0; 3], 0.0), (0.5, [0.0; 3], 0.45), (1.0, [0.0; 3], 0.0)], (sx - 30.0, cy), (sx + 30.0, cy));
+                    r.unclip();
+                } else {
                     // Little live waveform.
                     for i in 0..5 {
                         let f = i as f32;
                         let a = (t * (5.0 + f * 1.3) + f * 1.9).sin() * 0.5 + 0.5;
                         let b = (t * (2.1 + f * 0.7) + f).sin() * 0.5 + 0.5;
                         let hh = 4.0 + 16.0 * (a * 0.7 + b * 0.3);
-                        r.fill_rrect(w - 50.0 + f * 7.0, cy - hh / 2.0, 3.4, hh, 1.7, if i % 2 == 0 { accent } else { accent2 }, 1.0);
-                    }
-                } else {
-                    for i in 0..3 {
-                        let ph = (t * 3.6 - i as f32 * 0.55).sin() * 0.5 + 0.5;
-                        r.fill_ellipse(w - 46.0 + i as f32 * 11.0, cy - ph * 3.5 + 1.5, 2.9, accent, 0.35 + 0.65 * ph);
+                        r.fill_rrect(w - 50.0 + f * 7.0, cy - hh / 2.0, 3.4, hh, 1.7, crate::glow::palette(f / 5.0 + t * 0.1), 1.0);
                     }
                 }
             }
@@ -971,14 +1030,15 @@ impl App {
                     Cl::Typing(s) => s.clone(),
                     _ => String::new(),
                 };
-                r.fill_ellipse(28.0, cy, 9.0, accent2, 0.35);
-                r.fill_ellipse(28.0, cy, 6.0, accent, 1.0);
-                let (x0, x1) = (48.0, w - 22.0);
+                self.draw_orb(28.0, cy, 9.0, t * 0.45, false, 0.0);
+                let (x0, x1) = (50.0, w - 22.0);
                 let avail = x1 - x0;
                 let caret_a = 0.5 + 0.5 * (t * std::f32::consts::TAU * 0.9).cos();
+                let caret = crate::glow::palette(t * 0.08);
                 if s.is_empty() {
-                    r.text("Ask Claude the Second…", &r.f_title, x0, cy - 10.5, avail, 21.0, sub, 1.0);
-                    r.fill_rrect(x0 - 1.0, cy - 9.0, 2.0, 18.0, 1.0, accent, caret_a);
+                    let hint = if self.cfg.ai_screen == "always" { "Ask about your screen…" } else { "Ask Claude the Second…" };
+                    r.text(hint, &r.f_title, x0, cy - 10.5, avail, 21.0, sub, 1.0);
+                    r.fill_rrect(x0 - 1.0, cy - 9.0, 2.0, 18.0, 1.0, caret, caret_a);
                 } else {
                     let tw = r.text_width(&s, &r.f_title);
                     let off = (tw - avail + 4.0).max(0.0);
@@ -986,7 +1046,7 @@ impl App {
                     r.text(&s, &r.f_title, x0 - off, cy - 10.5, tw + 8.0, 21.0, txt, 1.0);
                     r.unclip();
                     let cx = (x0 + tw - off).min(x1);
-                    r.fill_rrect(cx + 1.0, cy - 9.0, 2.0, 18.0, 1.0, accent, caret_a);
+                    r.fill_rrect(cx + 1.0, cy - 9.0, 2.0, 18.0, 1.0, caret, caret_a);
                 }
             }
             Kind::Reply => {
@@ -1002,6 +1062,121 @@ impl App {
                 r.text(text, &r.f_body, 22.0, 44.0, w - 44.0, h - 48.0, txt, 1.0);
             }
         }
+    }
+
+    /// Face ID-style orb: a cloud of points on a sphere turning in 3D (with perspective and
+    /// depth-shaded size/opacity), wrapped by a tilted ring of ticks spinning the other way.
+    /// `fast` spins it up (listening / ready); `energy` makes the sphere ripple.
+    fn draw_orb(&self, cx: f32, cy: f32, rad: f32, t: f32, fast: bool, energy: f32) {
+        let r = &self.r;
+        let reduce = self.cfg.reduce_motion;
+        let t = if reduce { t * 0.25 } else { t };
+        let yaw = t * if fast { 2.4 } else { 1.5 };
+        let pitch = 0.45 + 0.18 * (t * 0.7).sin();
+        let (sy, cyw) = yaw.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        let proj = |x: f32, y: f32, z: f32| -> (f32, f32, f32) {
+            let (x1, z1) = (x * cyw + z * sy, -x * sy + z * cyw);
+            let (y2, z2) = (y * cp - z1 * sp, y * sp + z1 * cp);
+            let s = 3.0 / (3.0 - z2);
+            (cx + x1 * rad * s, cy + y2 * rad * s, z2)
+        };
+        // Soft core light.
+        r.glow(cx, cy, rad * 1.25, rad * 1.25, crate::glow::palette(t * 0.05), 0.30);
+        enum It {
+            Dot(f32, f32, f32, f32),
+            Tick(f32, f32, f32, f32, f32, f32),
+        }
+        let mut items: Vec<(f32, It)> = Vec::with_capacity(96);
+        const N: usize = 58;
+        for i in 0..N {
+            let y = 1.0 - 2.0 * (i as f32 + 0.5) / N as f32;
+            let rr = (1.0 - y * y).max(0.0).sqrt();
+            let phi = i as f32 * 2.399_963;
+            let ripple = 1.0 + energy * 0.13 * (phi * 3.0 + t * 6.0).sin() * (y * 4.0 - t * 3.0).cos();
+            let (px, py, z) = proj(phi.cos() * rr * ripple, y * ripple, phi.sin() * rr * ripple);
+            items.push((z, It::Dot(px, py, z, i as f32 / N as f32 * 0.5 + y * 0.25)));
+        }
+        // Tilted ring of 28 ticks (like the Face ID frame), turning the other way.
+        let (rt, rz) = (1.05f32, 0.35f32);
+        let (st, ct) = rt.sin_cos();
+        let (sz, cz) = rz.sin_cos();
+        const M: usize = 28;
+        for k in 0..M {
+            let a = k as f32 / M as f32 * std::f32::consts::TAU - t * if fast { 2.0 } else { 1.1 };
+            let pt3 = |rad_k: f32| {
+                let (x, y, z) = (a.cos() * rad_k, 0.0, a.sin() * rad_k);
+                let (y, z) = (y * ct - z * st, y * st + z * ct);
+                let (x, y) = (x * cz - y * sz, x * sz + y * cz);
+                (x, y, z)
+            };
+            let (x0, y0, z0) = pt3(1.30);
+            let (x1, y1, z1) = pt3(1.48);
+            let (ax, ay, az) = proj(x0, y0, z0);
+            let (bx, by, _) = proj(x1, y1, z1);
+            items.push((az, It::Tick(ax, ay, bx, by, az, k as f32 / M as f32)));
+        }
+        items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let sc = rad / 13.0;
+        for (_, it) in items {
+            match it {
+                It::Dot(x, y, z, u) => {
+                    let d = (z + 1.0) * 0.5;
+                    let c = crate::glow::palette(u + t * 0.06);
+                    let c = lerp(c, [1.0; 3], 0.25 * d);
+                    r.fill_ellipse(x, y, (0.55 + 1.05 * d) * sc, c, 0.15 + 0.85 * d.powf(1.6));
+                }
+                It::Tick(ax, ay, bx, by, z, u) => {
+                    let d = (z + 1.3) / 2.6;
+                    r.line(ax, ay, bx, by, crate::glow::palette(u - t * 0.08), 0.12 + 0.75 * d.clamp(0.0, 1.0), (0.8 + 0.8 * d) * sc);
+                }
+            }
+        }
+    }
+
+    /// Extra (width, height) while the island is being pulled down.
+    fn pull_extra(&self) -> (f32, f32) {
+        let p = self.pull.x.max(0.0);
+        (p * 2.4, p * 0.62)
+    }
+
+    /// Start a pull-down drag (only from a quiet island).
+    pub fn pull_begin(&mut self, py: i32) -> bool {
+        if !self.cfg.pull_down || !matches!(self.last_kind, Kind::Idle | Kind::MediaC | Kind::Timer) {
+            return false;
+        }
+        self.pull_from = Some(py as f32 / self.scale);
+        true
+    }
+
+    pub fn pull_move(&mut self, py: i32) {
+        let Some(y0) = self.pull_from else { return };
+        let dy = (py as f32 / self.scale - y0).max(0.0);
+        // Rubber band: easy at first, then increasingly stiff.
+        let v = PULL_MAX * (1.0 - (-dy / PULL_MAX).exp());
+        if dy > 4.0 {
+            self.press.set(1.0);
+        }
+        self.pull.snap(v);
+        self.animating = true;
+    }
+
+    /// Ends the drag. True if it opened the prompt (so the release isn't also a click).
+    pub fn pull_end(&mut self) -> bool {
+        let Some(_) = self.pull_from.take() else { return false };
+        self.animating = true;
+        let pulled = self.pull.x;
+        if pulled >= PULL_OPEN {
+            // Hand the stretched shape over to the typing state without a jump.
+            let (pw, ph) = self.pull_extra();
+            self.w.x += pw;
+            self.h.x += ph;
+            self.pull.snap(0.0);
+            crate::open_prompt();
+            return true;
+        }
+        self.pull.set(0.0);
+        pulled > 4.0
     }
 
     fn draw_media_compact(&self, w: f32, h: f32, accent: Rgb, accent2: Rgb, txt: Rgb, t: f32) {
@@ -1105,7 +1280,8 @@ impl App {
 
     // ---------- mouse ----------
     pub fn island_rect(&self) -> (f32, f32, f32, f32) {
-        ((WIN_W - self.w.x) / 2.0, self.top(), self.w.x, self.h.x)
+        let (pw, ph) = self.pull_extra();
+        ((WIN_W - self.w.x - pw) / 2.0, self.top(), self.w.x + pw, self.h.x + ph)
     }
 
     pub fn click(&mut self, px: i32, py: i32) {

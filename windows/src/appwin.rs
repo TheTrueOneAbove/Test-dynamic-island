@@ -79,6 +79,10 @@ const CATALOG: &[Entry] = &[
     Entry { title: "Model", sub: "Assistant", keys: "model opus sonnet haiku gpt gemini llama", page: PAGE_AI, tog: None },
     Entry { title: "Wake word “Hey Claude”", sub: "Assistant › Voice", keys: "voice wake word hey claude microphone speech listen", page: PAGE_AI, tog: Some(Tog::Voice) },
     Entry { title: "Read replies aloud", sub: "Assistant › Voice", keys: "speak tts read aloud voice", page: PAGE_AI, tog: Some(Tog::Speak) },
+    Entry { title: "Let the assistant see your screen", sub: "Assistant › Screen", keys: "screen screenshot vision see look capture share", page: PAGE_AI, tog: None },
+    Entry { title: "Screen glow", sub: "Assistant › Screen", keys: "glow edge rainbow apple intelligence siri animation", page: PAGE_AI, tog: Some(Tog::ScreenGlow) },
+    Entry { title: "Pull down to ask", sub: "Assistant › Screen", keys: "pull down drag gesture swipe open prompt type", page: PAGE_AI, tog: Some(Tog::PullDown) },
+    Entry { title: "Natural voice", sub: "Assistant › Voice", keys: "voice natural siri tts speech sound nova shimmer coral sage", page: PAGE_AI, tog: None },
     Entry { title: "Claude Code and Codex usage", sub: "Usage", keys: "usage limit rate claude code codex plan weekly 5-hour quota", page: PAGE_USAGE, tog: Some(Tog::Usage) },
     Entry { title: "Keyboard shortcuts", sub: "Shortcuts", keys: "shortcut hotkey keyboard ctrl alt space command line notify", page: PAGE_KEYS, tog: None },
     Entry { title: "Start with Windows", sub: "About", keys: "startup autostart boot login windows", page: PAGE_ABOUT, tog: Some(Tog::Autostart) },
@@ -178,6 +182,8 @@ enum Tog {
     Tint,
     Voice,
     Speak,
+    ScreenGlow,
+    PullDown,
     Usage,
     Autostart,
     OpenOnLaunch,
@@ -1027,6 +1033,8 @@ impl AppWin {
             Tog::Tint => c.dynamic_accent,
             Tog::Voice => c.voice,
             Tog::Speak => c.speak,
+            Tog::ScreenGlow => c.screen_glow,
+            Tog::PullDown => c.pull_down,
             Tog::Usage => c.usage,
             Tog::Autostart => self.offscreen || sys::autostart_enabled(),
             Tog::OpenOnLaunch => c.open_app_on_launch,
@@ -1511,12 +1519,49 @@ impl AppWin {
         } else {
             y += 8.0;
         }
+        y = self.header("Screen", x, y);
+        self.card(x, y, w, ROW * 3.0);
+        let sel = match c.ai_screen.as_str() {
+            "auto" => 1,
+            "always" => 2,
+            _ => 0,
+        };
+        self.seg_row(x, y, w, "Let it see your screen", 5, &["Off", "When asked", "Always"], sel, false);
+        self.toggle_row(x, y + ROW, w, "Glow around the screen while it looks", Tog::ScreenGlow, c.screen_glow, false);
+        self.toggle_row(x, y + ROW * 2.0, w, "Pull the island down to ask", Tog::PullDown, c.pull_down, true);
+        y += ROW * 3.0;
+        y = self.footer(
+            &format!(
+                "When on, a screenshot of the screen the island is on goes with your question to {} only, and is not saved. “When asked” sends one only when your question points at something on screen, like “what does this error mean?”.",
+                p.name
+            ),
+            x,
+            y,
+            w,
+        );
+        y += 18.0;
+
         y = self.header("Voice", x, y);
-        self.card(x, y, w, ROW * 2.0);
+        let natural = c.tts_voice == "natural";
+        let rows = if natural { 4.0 } else { 3.0 };
+        self.card(x, y, w, ROW * rows);
         self.toggle_row(x, y, w, "Listen for “Hey Claude”", Tog::Voice, c.voice, false);
-        self.toggle_row(x, y + ROW, w, "Read replies aloud", Tog::Speak, c.speak, true);
-        y += ROW * 2.0;
-        self.footer("Speech recognition runs on this PC. Nothing is sent anywhere until you finish a question.", x, y, w)
+        self.toggle_row(x, y + ROW, w, "Read replies aloud", Tog::Speak, c.speak, false);
+        self.seg_row(x, y + ROW * 2.0, w, "Voice", 6, &["Natural", "Windows"], (!natural) as usize, !natural);
+        if natural {
+            let names: Vec<&str> = crate::tts::VOICES.iter().map(|v| v.1).collect();
+            let vi = crate::tts::VOICES.iter().position(|v| v.0 == c.voice_name).unwrap_or(0);
+            self.seg_row(x, y + ROW * 3.0, w, "Sound", 7, &names, vi, true);
+        }
+        y += ROW * rows;
+        let note = if !natural {
+            "Speech recognition and the Windows voice run on this PC. Nothing is sent anywhere until you finish a question."
+        } else if c.key_for("openai").is_some() {
+            "Natural voice: replies are spoken by OpenAI's neural voice using your OpenAI key, so the reply text is sent to OpenAI. Pick a sound to hear it."
+        } else {
+            "Natural voice needs an OpenAI key: pick OpenAI under Provider, paste a key, then switch back to your provider. Until then the Windows voice is used."
+        };
+        self.footer(note, x, y, w)
     }
 
     fn page_usage(&mut self, x: f32, y: f32, w: f32) -> f32 {
@@ -1659,6 +1704,8 @@ impl AppWin {
                     Tog::Tint => c.dynamic_accent = !c.dynamic_accent,
                     Tog::Voice => c.voice = !c.voice,
                     Tog::Speak => c.speak = !c.speak,
+                    Tog::ScreenGlow => c.screen_glow = !c.screen_glow,
+                    Tog::PullDown => c.pull_down = !c.pull_down,
                     Tog::Usage => {
                         c.usage = !c.usage;
                         if c.usage {
@@ -1696,6 +1743,23 @@ impl AppWin {
                 a.cfg.menu_font = if i == 1 { "serif" } else { "modern" }.into();
                 a.cfg.save();
                 self.apply_style();
+            }
+            Hit::Seg(5, i) => {
+                a.cfg.ai_screen = ["off", "auto", "always"][i as usize].into();
+                a.cfg.save();
+            }
+            Hit::Seg(6, i) => {
+                a.cfg.tts_voice = if i == 1 { "windows" } else { "natural" }.into();
+                a.cfg.save();
+            }
+            Hit::Seg(7, i) => {
+                if let Some((id, _)) = crate::tts::VOICES.get(i as usize) {
+                    a.cfg.tts_voice = "natural".into();
+                    a.cfg.voice_name = id.to_string();
+                    a.cfg.save();
+                    // Let them hear it.
+                    a.tts.speak("Hi, I'm Claude the Second. This is how I'll sound.", a.cfg.natural_voice());
+                }
             }
             Hit::Seg(..) => {}
             Hit::Theme(i) => {

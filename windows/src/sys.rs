@@ -5,7 +5,6 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
 use windows::Win32::Media::Audio::*;
-use windows::Win32::Media::Speech::{ISpVoice, SpVoice, SPF_ASYNC, SPF_PURGEBEFORESPEAK};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::*;
@@ -117,28 +116,6 @@ pub fn set_autostart(on: bool) {
             let _ = RegDeleteValueW(k, w!("DynamicIsland"));
         }
         let _ = RegCloseKey(k);
-    }
-}
-
-// ---------- speech output ----------
-pub struct Tts(Option<ISpVoice>);
-
-impl Tts {
-    pub fn new() -> Tts {
-        unsafe { Tts(CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok()) }
-    }
-
-    pub fn speak(&self, text: &str) {
-        if let Some(v) = &self.0 {
-            let w: Vec<u16> = text.encode_utf16().chain([0]).collect();
-            unsafe {
-                let _ = v.Speak(PCWSTR(w.as_ptr()), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None);
-            }
-        }
-    }
-
-    pub fn stop(&self) {
-        self.speak("");
     }
 }
 
