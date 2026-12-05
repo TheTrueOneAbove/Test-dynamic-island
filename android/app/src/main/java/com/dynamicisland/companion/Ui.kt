@@ -120,7 +120,8 @@ class ToggleView(ctx: Context, on: Boolean, private val onChange: (Boolean) -> U
         c.drawCircle(cx, h / 2, r, p)
     }
 
-    private fun blend(a: Int, b: Int, t: Float) = Color.rgb(
+    private fun blend(a: Int, b: Int, t: Float) = Color.argb(
+        (Color.alpha(a) + (Color.alpha(b) - Color.alpha(a)) * t).toInt(),
         (Color.red(a) + (Color.red(b) - Color.red(a)) * t).toInt(),
         (Color.green(a) + (Color.green(b) - Color.green(a)) * t).toInt(),
         (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t).toInt(),
