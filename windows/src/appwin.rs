@@ -1550,26 +1550,28 @@ impl AppWin {
         self.toggle_row(x, y + ROW, w, "Read replies aloud", Tog::Speak, c.speak, false);
         self.seg_row(x, y + ROW * 2.0, w, "Voice", 6, &["Natural", "Windows"], (!natural) as usize, !natural);
         if natural {
-            let names: Vec<&str> = crate::tts::VOICES.iter().map(|v| v.1).collect();
+            let g = c.key_for("gemini").is_some();
+            let names: Vec<&str> = if g { crate::tts::GOOGLE_VOICES } else { crate::tts::VOICES }.iter().map(|v| v.1).collect();
             let vi = crate::tts::VOICES.iter().position(|v| v.0 == c.voice_name).unwrap_or(0);
             self.seg_row(x, y + ROW * 3.0, w, "Sound", 7, &names, vi, true);
         }
         y += ROW * rows;
-        let has_key = c.key_for("openai").is_some();
+        let google = c.key_for("gemini").is_some();
+        let has_key = google || c.key_for("openai").is_some();
         if natural && !has_key {
             y += 14.0;
-            self.field(x, y, w, 36.0, Hit::VoiceKeyField, "Paste an OpenAI key for the natural voice (platform.openai.com/api-keys)", "", true, None);
+            self.field(x, y, w, 36.0, Hit::VoiceKeyField, "Paste a Google (Gemini) key for the natural voice (aistudio.google.com/apikey)", "", true, None);
             y += 36.0;
         }
         let err = crate::tts::last_error();
         let note = if !natural {
             "Speech recognition and the Windows voice run on this PC. Nothing is sent anywhere until you finish a question.".to_string()
         } else if let (true, Some(e)) = (has_key, err) {
-            format!("The natural voice didn't work ({e}), so the Windows voice was used. Check the OpenAI key under Provider → OpenAI.")
+            format!("The natural voice didn't work ({e}), so the Windows voice was used. Check the {} key under Provider.", if google { "Google" } else { "OpenAI" })
         } else if has_key {
-            "Natural voice: replies are spoken by OpenAI's neural voice with your OpenAI key, so the reply text is sent to OpenAI. Pick a sound to hear it.".to_string()
+            format!("Natural voice: replies are spoken by {}'s neural voice with your {} key, so the reply text is sent to them. Pick a sound to hear it.", if google { "Google" } else { "OpenAI" }, if google { "Google (Gemini)" } else { "OpenAI" })
         } else {
-            "The natural voice uses OpenAI's speech service and needs an OpenAI key (it's encrypted like your other keys). Until one is added, the Windows voice is used.".to_string()
+            "The natural voice uses Google's speech service with a Gemini key (free at aistudio.google.com/apikey; an OpenAI key works too). It's encrypted like your other keys. Until one is added, the Windows voice is used.".to_string()
         };
         self.footer(&note, x, y, w)
     }
@@ -1951,7 +1953,7 @@ impl AppWin {
                     self.test_key();
                 }
                 Some(Hit::VoiceKeyField) if !text.is_empty() => {
-                    a.cfg.set_key("openai", &text);
+                    a.cfg.set_key("gemini", &text);
                     a.cfg.save();
                     a.tts.speak("Hi, I'm Claude the Second. This is how I'll sound.", a.cfg.natural_voice());
                 }

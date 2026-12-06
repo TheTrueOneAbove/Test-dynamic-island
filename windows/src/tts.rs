@@ -11,6 +11,9 @@ use windows::Win32::System::Com::*;
 /// Natural voices offered in the app: (id, label).
 pub const VOICES: &[(&str, &str)] = &[("nova", "Nova"), ("shimmer", "Shimmer"), ("coral", "Coral"), ("sage", "Sage")];
 
+/// The same four slots on Google's engine: (voice id, label).
+pub const GOOGLE_VOICES: &[(&str, &str)] = &[("Kore", "Kore"), ("Aoede", "Aoede"), ("Zephyr", "Zephyr"), ("Charon", "Charon")];
+
 const STYLE: &str = "Speak like a polished phone assistant: warm, calm, friendly and clear, with natural pacing and \
                      gentle intonation. Conversational, never robotic or overly excited.";
 
@@ -34,10 +37,10 @@ impl Tts {
         unsafe { Tts { sapi: CoCreateInstance(&SpVoice, None, CLSCTX_ALL).ok(), gen: Arc::new(AtomicU64::new(0)) } }
     }
 
-    /// `natural`: (OpenAI key, voice id). Falls back to the Windows voice if the request fails.
-    pub fn speak(&self, text: &str, natural: Option<(String, String)>) {
+    /// `natural`: (key, voice id, is Google). Falls back to the Windows voice if the request fails.
+    pub fn speak(&self, text: &str, natural: Option<(String, String, bool)>) {
         self.stop();
-        let Some((key, voice)) = natural else {
+        let Some((key, voice, google)) = natural else {
             self.sapi_speak(text);
             return;
         };
@@ -45,7 +48,7 @@ impl Tts {
         let gen = self.gen.clone();
         let text = text.to_string();
         let _ = std::thread::Builder::new().name("tts".into()).stack_size(512 * 1024).spawn(move || {
-            let wav = fetch(&key, &voice, &text);
+            let wav = if google { fetch_google(&key, &voice, &text) } else { fetch(&key, &voice, &text) };
             if gen.load(Ordering::SeqCst) != id {
                 return; // a newer reply (or stop) superseded this one
             }
@@ -117,6 +120,49 @@ pub fn body(voice: &str, text: &str) -> serde_json::Value {
     })
 }
 
+/// Gemini speech: returns base64 raw PCM (24 kHz, 16-bit, mono) in the first part's inlineData.
+pub fn google_body(voice: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "contents": [{"parts": [{"text": format!("Say in a warm, calm, friendly and clear voice: {text}")}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}
+        }
+    })
+}
+
+pub fn google_pcm(raw: &[u8]) -> Option<Vec<u8>> {
+    let v: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    let parts = v.pointer("/candidates/0/content/parts")?.as_array()?;
+    let b = parts.iter().find_map(|p| p.pointer("/inlineData/data").or_else(|| p.pointer("/inline_data/data")))?.as_str()?;
+    crate::secret::b64_decode(b)
+}
+
+fn fetch_google(key: &str, voice: &str, text: &str) -> Option<Vec<u8>> {
+    let headers = format!("content-type: application/json\r\nx-goog-api-key: {key}\r\n");
+    let r = crate::ai::request(
+        "POST",
+        "generativelanguage.googleapis.com",
+        "/v1beta/models/gemini-2.5-flash-preview-tts:generateContent",
+        &headers,
+        google_body(voice, text).to_string().as_bytes(),
+    );
+    let (res, err) = match r {
+        Ok((200, raw)) => match google_pcm(&raw).filter(|p| p.len() > 44) {
+            Some(p) => (Some(wav(&p)), None),
+            None => (None, Some("no audio came back".to_string())),
+        },
+        Ok((400 | 401 | 403, _)) => (None, Some("Google rejected the key".to_string())),
+        Ok((429, _)) => (None, Some("Google rate limit reached".to_string())),
+        Ok((s, _)) => (None, Some(format!("HTTP {s}"))),
+        Err(e) => (None, Some(e)),
+    };
+    if let Ok(mut g) = LAST_ERROR.lock() {
+        *g = err;
+    }
+    res
+}
+
 fn fetch(key: &str, voice: &str, text: &str) -> Option<Vec<u8>> {
     let headers = format!("content-type: application/json\r\nAuthorization: Bearer {key}\r\n");
     let r = crate::ai::request("POST", "api.openai.com", "/v1/audio/speech", &headers, body(voice, text).to_string().as_bytes());
@@ -156,6 +202,12 @@ pub fn wav(pcm: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn google_audio_extracted() {
+        let raw = br#"{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"audio/L16;rate=24000","data":"AQIDBA=="}}]}}]}"#;
+        assert_eq!(super::google_pcm(raw), Some(vec![1, 2, 3, 4]));
+        assert!(super::google_pcm(b"{}").is_none());
+    }
     #[test]
     fn wav_header() {
         let w = super::wav(&[1, 2, 3, 4, 5]);

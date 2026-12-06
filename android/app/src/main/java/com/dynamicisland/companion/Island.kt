@@ -225,7 +225,7 @@ object Island : IslandView.Host {
         Ai.ask(s, q) { r ->
             r.onSuccess {
                 reply(it, false)
-                if (s.speak) app?.let { a -> Speech.say(a, it) }
+                if (s.speak) app?.let { a -> Speech.say(a, it, s.keyFor("gemini")) }
             }.onFailure { reply(it.message ?: "Something went wrong.", true) }
         }
     }
