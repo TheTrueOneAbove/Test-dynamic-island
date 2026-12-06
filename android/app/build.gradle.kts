@@ -11,8 +11,8 @@ android {
         applicationId = "com.dynamicisland.companion"
         minSdk = 26 // TYPE_APPLICATION_OVERLAY
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.6.0"
+        versionCode = 5
+        versionName = "0.6.1"
     }
 
     buildTypes {
