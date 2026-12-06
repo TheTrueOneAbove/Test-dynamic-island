@@ -1,0 +1,10 @@
+glow frame 2560x1440: 4.73 ms (glow thread, off the UI thread)
+glow frame 3840x2160: 10.18 ms (glow thread, off the UI thread)
+solid   idle: cpu 0.00% of one core, working set 36.2 MB, private 18.1 MB
+solid   ask box: foreground pid 8604 (island pid 8604) -> OK
+glass   idle: cpu 0.00% of one core, working set 35.8 MB, private 17.5 MB
+glass   ask box: foreground pid 8208 (island pid 8208) -> OK
+liquid  idle: cpu 4.22% of one core, working set 38.5 MB, private 21.0 MB
+liquid  ask box: foreground pid 7528 (island pid 7528) -> OK
+second launch: 1 island process(es); foreground pid 7552 (island pid 7552) -> OK
+with app open: working set 52.9 MB, private 33.8 MB
