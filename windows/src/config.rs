@@ -190,12 +190,17 @@ impl Config {
         }
     }
 
-    /// (OpenAI key, voice) when replies should use the natural voice.
-    pub fn natural_voice(&self) -> Option<(String, String)> {
+    /// (key, voice, google) when replies should use the natural voice. A Google (Gemini) key
+    /// is preferred (its free tier covers speech); an OpenAI key works too.
+    pub fn natural_voice(&self) -> Option<(String, String, bool)> {
         if self.tts_voice != "natural" {
             return None;
         }
-        Some((self.key_for("openai")?, self.voice_name.clone()))
+        let i = crate::tts::VOICES.iter().position(|v| v.0 == self.voice_name).unwrap_or(0);
+        if let Some(k) = self.key_for("gemini") {
+            return Some((k, crate::tts::GOOGLE_VOICES[i].0.to_string(), true));
+        }
+        Some((self.key_for("openai")?, self.voice_name.clone(), false))
     }
 
     /// Key for the selected provider (encrypted store, then the provider's env variable).
