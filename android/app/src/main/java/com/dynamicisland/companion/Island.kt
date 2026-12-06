@@ -189,13 +189,14 @@ object Island : IslandView.Host {
         view?.showToast(ToastInfo("Timer done", "Time's up", null, null, 1), 5000)
     }
 
-    fun startTimer(minutes: Int, label: String = "Timer") {
-        if (st?.featTimer == false) return
-        val t = TimerInfo(label, minutes * 60_000L)
+    fun startTimer(seconds: Int, label: String = "Timer"): Boolean {
+        if (st?.featTimer == false) return false
+        val t = TimerInfo(label, seconds * 1000L)
         timer = t
         main.removeCallbacks(timerDone)
         main.postDelayed(timerDone, t.totalMs)
         view?.setTimer(t)
+        return true
     }
 
     fun cancelTimer() {
@@ -216,6 +217,8 @@ object Island : IslandView.Host {
         val s = st ?: return
         val q = question.trim()
         if (q.isEmpty()) { endTyping(); return }
+        if (view?.aiState is AiState.Thinking) return // one question at a time
+        Speech.stop()
         if (q == "/clear") { Ai.history.clear(); reply("Conversation cleared.", false); return }
         localIntent(q)?.let { reply(it, false); return }
         view?.setAi(AiState.Thinking)
@@ -234,16 +237,33 @@ object Island : IslandView.Host {
 
     /** A couple of things the island can do itself without the network. */
     private fun localIntent(q: String): String? {
-        val m = Regex("^(?:set |start )?(?:a )?(?:timer|countdown)(?: for)? (\\d{1,3}) ?(?:m|min|mins|minute|minutes)\\b", RegexOption.IGNORE_CASE).find(q)
+        val m = parseTimer(q)
         if (m != null) {
-            val n = m.groupValues[1].toInt().coerceIn(1, 600)
-            startTimer(n)
-            return "Timer set for $n minute${if (n == 1) "" else "s"}."
+            if (!startTimer(m)) return "Timers are turned off in the app."
+            return "Timer set for ${spoken(m)}."
         }
         if (Regex("^(cancel|stop)( the)? timer", RegexOption.IGNORE_CASE).containsMatchIn(q)) {
             if (!timerRunning) return "There's no timer running."
             cancelTimer(); return "Timer cancelled."
         }
         return null
+    }
+
+    /** "timer 5 minutes", "set a timer for 90 seconds", "10 min timer", "timer for 1 hour" → seconds. */
+    fun parseTimer(q: String): Int? {
+        val u = "(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)"
+        val a = Regex("^(?:please )?(?:set |start )?(?:a |an )?(?:timer|countdown)(?: for| of)? (\\d{1,4}) ?$u\\b", RegexOption.IGNORE_CASE).find(q.trim())
+        val b = Regex("^(?:please )?(?:set |start )?(?:a |an )?(\\d{1,4})[ -]?$u (?:timer|countdown)\\b", RegexOption.IGNORE_CASE).find(q.trim())
+        val m = a ?: b ?: return null
+        val n = m.groupValues[1].toInt()
+        val mult = when (m.groupValues[2].lowercase()[0]) { 'h' -> 3600; 's' -> 1; else -> 60 }
+        val sec = n.toLong() * mult
+        return if (sec in 1..36_000) sec.toInt() else null
+    }
+
+    private fun spoken(sec: Int): String = when {
+        sec % 3600 == 0 -> "${sec / 3600} hour${if (sec == 3600) "" else "s"}"
+        sec % 60 == 0 -> "${sec / 60} minute${if (sec == 60) "" else "s"}"
+        else -> "$sec seconds"
     }
 }
