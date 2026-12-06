@@ -348,6 +348,9 @@ pub fn submit(text: &str, voice: bool) {
         }
         return;
     }
+    if matches!(a.cl, Cl::Thinking) {
+        return; // one question at a time; the answer to the current one is on its way
+    }
     let Some(key) = a.cfg.key() else {
         let name = ai::provider(&a.cfg.provider).map_or("AI", |p| p.name);
         a.reply(format!("Add your {name} API key in the Dynamic Island app (AI page)."), true);

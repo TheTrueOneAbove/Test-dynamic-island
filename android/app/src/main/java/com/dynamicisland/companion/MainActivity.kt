@@ -180,7 +180,7 @@ class MainActivity : Activity() {
         val trow0 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dpi(8), 0, 0) }
         trow0.addView(pillButton("Start", true) {
             if (!Island.running) Toast.makeText(this, "Turn the island on first.", Toast.LENGTH_SHORT).show()
-            else { Island.startTimer(st.timerMinutes); Toast.makeText(this, "Timer started", Toast.LENGTH_SHORT).show() }
+            else { Island.startTimer(st.timerMinutes * 60); Toast.makeText(this, "Timer started", Toast.LENGTH_SHORT).show() }
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dpi(8) })
         trow0.addView(pillButton("Cancel", false) { Island.cancelTimer() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         tc.addView(trow0)
