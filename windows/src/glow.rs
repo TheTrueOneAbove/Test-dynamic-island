@@ -13,6 +13,7 @@ use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// The Apple Intelligence palette, in order around the edge.
@@ -215,6 +216,8 @@ unsafe fn create(mon: RECT, island: HWND) -> Glow {
 
 fn run(rx: Receiver<Cmd>) {
     unsafe {
+        // The glow is decoration: it must never take CPU away from the island itself.
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         let wc = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(None).map(|h| h.into()).unwrap_or_default(), lpszClassName: w!("DynamicIslandGlow"), ..Default::default() };
         RegisterClassW(&wc);
         let mut g: Option<Glow> = None;
@@ -258,9 +261,11 @@ fn run(rx: Receiver<Cmd>) {
                 }
                 continue;
             }
-            // ~60 fps; the glow is soft, so there's no need to chase high refresh rates.
-            let left = Duration::from_micros(16_600).saturating_sub(t0.elapsed());
-            std::thread::sleep(left.max(Duration::from_millis(2)));
+            // ~60 fps, but never more than ~40% busy: on a slow PC the glow drops its own frame
+            // rate instead of starving the island's animation.
+            let cost = t0.elapsed();
+            let every = Duration::from_micros(16_600).max(cost.mul_f32(2.5));
+            std::thread::sleep(every.saturating_sub(cost).max(Duration::from_millis(2)));
         }
     }
 }
@@ -282,6 +287,7 @@ unsafe fn frame(g: &mut Glow) -> bool {
     std::thread::scope(|sc| {
         for (bits, w, h, x, y) in jobs {
             sc.spawn(move || {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                 let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
                 render(px, w, h, x, y, sw, sh, t, on);
             });
